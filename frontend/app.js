@@ -120,7 +120,8 @@ function initAppShell() {
         'schedules-view': { title: 'Schedules', crumb: 'Ingest a URL automatically on an interval' },
         'quality-view': { title: 'Data Quality', crumb: 'Anomalies, freshness and data contracts for every dataset' },
         'review-view': { title: 'Human Review', crumb: 'Files the AI could not process or that need a human decision' },
-        'review-editor-view': { title: 'Fix data', crumb: 'Correct the file, then run it through the pipeline again' }
+        'review-editor-view': { title: 'Fix data', crumb: 'Correct the file, then run it through the pipeline again' },
+        'ml-view': { title: 'ML Models', crumb: 'Trained data-repair models: versions, accuracy and training' }
     };
     const viewLoaders = {
         'history-view': () => window.loadHistoryView && window.loadHistoryView(),
@@ -130,7 +131,8 @@ function initAppShell() {
         'powerbi-view': () => window.loadPowerBIView && window.loadPowerBIView(),
         'schedules-view': () => window.loadSchedulesView && window.loadSchedulesView(),
         'quality-view': () => window.loadQualityView && window.loadQualityView(),
-        'review-view': () => window.loadReviewView && window.loadReviewView()
+        'review-view': () => window.loadReviewView && window.loadReviewView(),
+        'ml-view': () => window.loadMlView && window.loadMlView()
     };
 
     function activateView(viewId) {
@@ -2272,7 +2274,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 
     // Monitor canvas click listeners for inspection nodes
-    const mnodes = ['raw', 'intake', 'transformation', 'storage', 'report', 'pbi'];
+    const mnodes = ['raw', 'intake', 'transformation', 'ml_repair', 'storage', 'report', 'pbi'];
     mnodes.forEach(nodeId => {
         const nodeCard = document.getElementById(`mnode-${nodeId}`);
         if (nodeCard) {
@@ -2403,7 +2405,7 @@ window.openPipelineMonitorOverlay = function(batchId, filename, startTime = Date
     if (mPill) mPill.className = 'monitor-stat-pill success';
     
     // Set all nodes to waiting
-    const nodeIds = ['intake', 'transformation', 'storage', 'report', 'pbi'];
+    const nodeIds = ['intake', 'transformation', 'ml_repair', 'storage', 'report', 'pbi'];
     nodeIds.forEach(id => {
         const el = document.getElementById(`mnode-${id}`);
         if (el) {
@@ -2451,7 +2453,8 @@ window.openPipelineMonitorOverlay = function(batchId, filename, startTime = Date
 const MONITOR_CONNECTIONS = [
     { from: 'raw', to: 'intake' },
     { from: 'intake', to: 'transformation' },
-    { from: 'transformation', to: 'storage' },
+    { from: 'transformation', to: 'ml_repair' },
+    { from: 'ml_repair', to: 'storage' },
     { from: 'storage', to: 'report' },
     { from: 'report', to: 'pbi' }
 ];
@@ -2519,7 +2522,8 @@ function updatePipelineMonitorUI(data) {
     let statusClass = 'monitor-stat-pill';
     
     // Update node statuses and connect paths
-    const stepKeys = ['intake', 'transformation', 'storage', 'report', 'pbi'];
+    const stepKeys = ['intake', 'transformation', 'ml_repair', 'storage', 'report', 'pbi'];
+    const stepShare = 100 / stepKeys.length;
     let reachedActive = false;
     
     stepKeys.forEach((key, index) => {
@@ -2558,12 +2562,14 @@ function updatePipelineMonitorUI(data) {
                     </div>`;
             } else if (key === 'pbi') {
                 linksHtml = `<div class="node-card-links"><a href="#" onclick="window.activateView && window.activateView('powerbi-view'); event.stopPropagation();" class="node-inline-link"><i class="fa-solid fa-chart-column"></i> Exports</a></div>`;
+            } else if (key === 'ml_repair' && (stage.output || {}).cells_repaired) {
+                linksHtml = `<div class="node-card-links"><a href="#" onclick="window.openRunDetails && window.openRunDetails('${batchId}', 'repairs'); event.stopPropagation();" class="node-inline-link" title="Original vs repaired values"><i class="fa-solid fa-screwdriver-wrench"></i> Repairs</a></div>`;
             }
             
             nodeEl.querySelector('.node-desc').innerHTML = `<div>${getStageDesc(key, stage)}</div>${linksHtml}`;
             setFlowPath(pathEl, 'completed');
             if (labelEl) labelEl.className = 'active';
-            progress = Math.max(progress, (index + 1) * 20);
+            progress = Math.max(progress, Math.round((index + 1) * stepShare));
 
             // A soft ring pulse marks the moment a stage completes
             state.previousStageStatuses = state.previousStageStatuses || {};
@@ -2582,7 +2588,7 @@ function updatePipelineMonitorUI(data) {
             setFlowPath(pathEl, 'processing');
             if (labelEl) labelEl.className = 'active';
             reachedActive = true;
-            progress = Math.max(progress, index * 20 + 10);
+            progress = Math.max(progress, Math.round(index * stepShare + stepShare / 2));
         } else if (stage.status === 'failed') {
             nodeEl.className = `monitor-node-card ${key}-squircle failed`;
             nodeEl.querySelector('.node-desc').textContent = 'Failed';
@@ -2689,6 +2695,10 @@ function getStageDesc(key, stage) {
     if (key === 'storage') return `${output.rows_loaded ?? 0} loaded · ${output.rows_rejected ?? 0} rejected`;
     if (key === 'report') return plural(output.rca_alerts_count || 0, 'RCA finding');
     if (key === 'pbi') return `${Object.keys(output.tables || {}).length} tables exported`;
+    if (key === 'ml_repair') {
+        if (output.enabled === false) return 'Switched off';
+        return `${output.cells_repaired ?? 0} repaired · v${output.model_version ?? '-'}`;
+    }
     return 'Completed';
 }
 
@@ -2770,6 +2780,26 @@ function inspectPipelineMonitorNode(nodeId) {
                 `;
             } else {
                 dataHtml = `<p class="text-secondary" style="font-size:10px;">Waiting dataset cleanup.</p>`;
+            }
+        } else if (nodeId === 'ml_repair') {
+            title = 'ML Data Repair Model';
+            component = 'ml.DataRepairModel (scikit-learn, no LLM)';
+            const o = stage.output || {};
+            if (o.enabled === false) {
+                dataHtml = `<p class="text-secondary" style="font-size:10px;">ML repair is switched off (ML_REPAIR_ENABLED=false).</p>`;
+            } else if (stage.status === 'completed') {
+                const acc = typeof o.model_accuracy === 'number' ? `${(o.model_accuracy * 100).toFixed(1)}%` : 'not measured';
+                dataHtml = `
+                    <table class="inspector-table">
+                        <tr><td><strong>Model</strong></td><td>${escapeHtml(o.model_key || '-')} v${o.model_version ?? '-'}${o.trained_now ? ' <span class="badge running">trained now</span>' : ''}</td></tr>
+                        <tr><td><strong>Held-out repair accuracy</strong></td><td>${acc}</td></tr>
+                        <tr><td><strong>Values repaired</strong></td><td class="text-green">${o.cells_repaired || 0}</td></tr>
+                        <tr><td><strong>Rows repaired</strong></td><td>${o.rows_repaired || 0}</td></tr>
+                        <tr><td><strong>Low confidence (Human Review)</strong></td><td class="${o.low_confidence ? 'text-red' : 'text-green'}">${o.low_confidence || 0}</td></tr>
+                    </table>
+                    ${o.preview ? renderInspectorGrid(o.preview) : ''}`;
+            } else {
+                dataHtml = `<p class="text-secondary" style="font-size:10px;">Waiting for the cleaned data.</p>`;
             }
         } else if (nodeId === 'storage') {
             title = 'MySQL Staging DB Snap';

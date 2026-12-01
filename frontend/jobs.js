@@ -2,8 +2,8 @@
 // parallel limit and a FIFO queue. One job at a time is "focused" and mirrored on the
 // Pipeline page; every other job keeps running and reporting in the background.
 
-const JOB_STAGE_KEYS = ['intake', 'transformation', 'storage', 'report', 'pbi'];
-const JOB_STAGE_LABELS = { intake: 'Profiling', transformation: 'Cleaning', storage: 'Staging', report: 'Reporting', pbi: 'Syncing' };
+const JOB_STAGE_KEYS = ['intake', 'transformation', 'ml_repair', 'storage', 'report', 'pbi'];
+const JOB_STAGE_LABELS = { intake: 'Profiling', transformation: 'Cleaning', ml_repair: 'ML repair', storage: 'Staging', report: 'Reporting', pbi: 'Syncing' };
 const JOB_ACTIVE_STATES = ['uploading', 'starting', 'running'];
 const JOB_FINISHED_STATES = ['success', 'warning', 'failed', 'cancelled'];
 const JOB_POLL_MS = 1500;
@@ -145,8 +145,9 @@ function applyJobData(job, data) {
     let stage = null;
     JOB_STAGE_KEYS.forEach((key, i) => {
         const status = (stages[key] || {}).status;
-        if (status === 'completed') progress = Math.max(progress, (i + 1) * 20);
-        else if (status === 'processing') { progress = Math.max(progress, i * 20 + 10); stage = key; }
+        const share = 100 / JOB_STAGE_KEYS.length;
+        if (status === 'completed') progress = Math.max(progress, Math.round((i + 1) * share));
+        else if (status === 'processing') { progress = Math.max(progress, Math.round(i * share + share / 2)); stage = key; }
         else if (status === 'failed') stage = key;
     });
     job.progress = progress;
