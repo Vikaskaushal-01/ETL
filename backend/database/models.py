@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Text, DateTime, Float, ForeignKey, Boolean
+from sqlalchemy import Column, Integer, String, Text, DateTime, Float, ForeignKey, Boolean, UniqueConstraint
 from sqlalchemy.sql import func
 from backend.database.mysql import Base
 
@@ -22,6 +22,8 @@ class StagingDataset(Base):
     row_number = Column(Integer)
     data_json = Column(Text)
     validation_status = Column(String(50))
+    is_repaired = Column(Boolean, nullable=True)  # a value of the row was repaired by the ML repair model
+    repair_confidence = Column(Float, nullable=True)  # lowest confidence of the row's repairs (0..1)
     created_at = Column(DateTime, server_default=func.now())
 
 class ProductionDataset(Base):
@@ -31,6 +33,10 @@ class ProductionDataset(Base):
     business_columns = Column(Text)
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+    batch_id = Column(String(100), nullable=True, index=True)
+    source_row = Column(Integer, nullable=True)  # row of the batch it came from (row_number is reserved in MySQL 8)
+    is_repaired = Column(Boolean, nullable=True)  # a value of the row was repaired by the ML repair model
+    repair_confidence = Column(Float, nullable=True)  # lowest confidence of the row's repairs (0..1)
 
 # Tabular Business Models: Customers
 class Customer(Base):
@@ -44,6 +50,8 @@ class Customer(Base):
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
     uploaded_by = Column(String(100))
+    is_repaired = Column(Boolean, nullable=True)  # a value of the row was repaired by the ML repair model
+    repair_confidence = Column(Float, nullable=True)  # lowest confidence of the row's repairs (0..1)
 
 class StagingCustomer(Base):
     __tablename__ = 'staging_customers'
@@ -58,6 +66,8 @@ class StagingCustomer(Base):
     batch_id = Column(String(100), index=True)
     row_number = Column(Integer)
     validation_status = Column(String(50))
+    is_repaired = Column(Boolean, nullable=True)  # a value of the row was repaired by the ML repair model
+    repair_confidence = Column(Float, nullable=True)  # lowest confidence of the row's repairs (0..1)
 
 # Tabular Business Models: Orders
 class Order(Base):
@@ -71,6 +81,8 @@ class Order(Base):
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
     uploaded_by = Column(String(100))
+    is_repaired = Column(Boolean, nullable=True)  # a value of the row was repaired by the ML repair model
+    repair_confidence = Column(Float, nullable=True)  # lowest confidence of the row's repairs (0..1)
 
 class StagingOrder(Base):
     __tablename__ = 'staging_orders'
@@ -84,6 +96,8 @@ class StagingOrder(Base):
     batch_id = Column(String(100), index=True)
     row_number = Column(Integer)
     validation_status = Column(String(50))
+    is_repaired = Column(Boolean, nullable=True)  # a value of the row was repaired by the ML repair model
+    repair_confidence = Column(Float, nullable=True)  # lowest confidence of the row's repairs (0..1)
 
 # Tabular Business Models: Sales
 class Sale(Base):
@@ -99,6 +113,8 @@ class Sale(Base):
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
     uploaded_by = Column(String(100))
+    is_repaired = Column(Boolean, nullable=True)  # a value of the row was repaired by the ML repair model
+    repair_confidence = Column(Float, nullable=True)  # lowest confidence of the row's repairs (0..1)
 
 class StagingSale(Base):
     __tablename__ = 'staging_sales'
@@ -114,6 +130,8 @@ class StagingSale(Base):
     batch_id = Column(String(100), index=True)
     row_number = Column(Integer)
     validation_status = Column(String(50))
+    is_repaired = Column(Boolean, nullable=True)  # a value of the row was repaired by the ML repair model
+    repair_confidence = Column(Float, nullable=True)  # lowest confidence of the row's repairs (0..1)
 
 # Per-batch staging tables: every row of a batch with its validation outcome
 STAGING_TABLES = [StagingCustomer.__tablename__, StagingOrder.__tablename__, StagingSale.__tablename__, StagingDataset.__tablename__]
@@ -272,3 +290,82 @@ class ReviewItem(Base):
     resolved_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
+class RepairLog(Base):
+    """
+    One value changed by the ML repair model: the original value is kept so every change can be undone.
+    method: anomaly, format, fuzzy, imputer, predictor or key; stage: ml_repair (whole file) or storage (row retry).
+    """
+    __tablename__ = 'repair_log'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    batch_id = Column(String(100), nullable=False, index=True)
+    user_email = Column(String(255), index=True)
+    dataset_type = Column(String(150))
+    model_version = Column(Integer)
+    stage = Column(String(30), default='ml_repair')
+    row_number = Column(Integer, index=True)
+    row_key = Column(String(255), nullable=True)
+    column_name = Column(String(255))
+    original_value = Column(Text, nullable=True)
+    repaired_value = Column(Text, nullable=True)
+    method = Column(String(30))
+    action = Column(Text)
+    confidence = Column(Float)
+    needs_review = Column(Boolean, default=False)
+    undone = Column(Boolean, default=False)
+    undone_at = Column(DateTime, nullable=True)
+    undone_by = Column(String(255), nullable=True)
+    created_at = Column(DateTime, server_default=func.now())
+
+
+class CdcRow(Base):
+    """
+    Fingerprint of the latest loaded version of one business row (change data capture). Each run compares its rows
+    with these to tell inserted, updated and unchanged rows apart; incremental loads skip the unchanged ones.
+    """
+    __tablename__ = 'cdc_rows'
+    __table_args__ = (UniqueConstraint('owner', 'dataset_key', 'row_key', name='uq_cdc_rows_key'),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    owner = Column(String(255), nullable=False, default='', index=True)  # '' for runs without an owner
+    dataset_key = Column(String(255), nullable=False, index=True)  # target table or the file's dataset name
+    row_key = Column(String(255), nullable=False)
+    row_hash = Column(String(40), nullable=False)
+    row_json = Column(Text)  # business values of the stored version, for field-level diffs
+    first_batch = Column(String(100))
+    last_batch = Column(String(100), index=True)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
+class CdcWatermark(Base):
+    """Highest value of a dataset's change-tracking column (an updated_at or date column) seen in loaded rows."""
+    __tablename__ = 'cdc_watermarks'
+    __table_args__ = (UniqueConstraint('owner', 'dataset_key', name='uq_cdc_watermark'),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    owner = Column(String(255), nullable=False, default='')
+    dataset_key = Column(String(255), nullable=False)
+    column_name = Column(String(255))
+    value = Column(String(64))
+    batch_id = Column(String(100))
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
+class AuditLog(Base):
+    """Who did what: every state-changing API call (uploads, runs, deletes, review fixes, key and contract changes)."""
+    __tablename__ = 'audit_log'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    created_at = Column(DateTime, server_default=func.now(), index=True)
+    actor = Column(String(255), index=True)  # account email, or None for anonymous calls (sign-in, sign-up)
+    auth_method = Column(String(20))  # session, api_key, service, anonymous
+    action = Column(String(80), index=True)  # e.g. pipeline.start, history.delete, auth.api_key.create
+    method = Column(String(10))
+    path = Column(String(500))
+    resource = Column(String(255), nullable=True)  # batch id, schedule id, ... taken from the path
+    status_code = Column(Integer)
+    ip = Column(String(64))
+    user_agent = Column(String(255))
+    duration_ms = Column(Integer)
