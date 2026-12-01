@@ -123,7 +123,7 @@ def get_reports_by_folder(db: Session = Depends(get_db), x_user_email: Optional[
 
 
 @router.get("/latest")
-def get_latest_report(format: str = Query("pdf", enum=list(FORMAT_COLUMNS.keys())), db: Session = Depends(get_db), x_user_email: Optional[str] = Header(None), email: Optional[str] = Query(None)):
+def get_latest_report(format: str = Query("pdf", json_schema_extra={"enum": list(FORMAT_COLUMNS.keys())}), db: Session = Depends(get_db), x_user_email: Optional[str] = Header(None), email: Optional[str] = Query(None)):
     active_email = _active_email(x_user_email, email)
     fmt = format.lower()
     for report in _user_reports(db, active_email):
@@ -135,7 +135,7 @@ def get_latest_report(format: str = Query("pdf", enum=list(FORMAT_COLUMNS.keys()
 
 
 @router.get("/download/{batch_id}")
-def download_report_by_batch(batch_id: str, format: str = Query("pdf", enum=list(FORMAT_COLUMNS.keys())), db: Session = Depends(get_db), x_user_email: Optional[str] = Header(None), email: Optional[str] = Query(None)):
+def download_report_by_batch(batch_id: str, format: str = Query("pdf", json_schema_extra={"enum": list(FORMAT_COLUMNS.keys())}), db: Session = Depends(get_db), x_user_email: Optional[str] = Header(None), email: Optional[str] = Query(None)):
     active_email = _active_email(x_user_email, email)
     fmt = format.lower()
     if not is_valid_batch_id(batch_id) or not user_owns_batch(db, batch_id, active_email):

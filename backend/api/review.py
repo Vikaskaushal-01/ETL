@@ -26,7 +26,8 @@ from backend.utils.text import plural, verb
 router = APIRouter(prefix="/review", tags=["Human Review"])
 logger = logging.getLogger("etl_review_api")
 
-STAGE_NAMES = {"intake": "intake", "transformation": "cleaning", "storage": "storage and load", "report": "reporting", "pbi": "Power BI export"}
+STAGE_NAMES = {"intake": "intake", "transformation": "cleaning", "ml_repair": "ML repair", "storage": "storage and load",
+               "report": "reporting", "pbi": "Power BI export"}
 MAX_PAGE_ROWS = 500
 
 
@@ -92,6 +93,7 @@ def review_run(batch_id: str, raw_path: Optional[str], final_state: Optional[dic
             error=error or state.get("error"),
             failed_stage=failed_stage,
             previous=_previous_profile(db, upload),
+            ml_repair=final_state.get("ml_repair") or state.get("ml_repair"),
         )
         review["checked_at"] = datetime.utcnow().isoformat()
 

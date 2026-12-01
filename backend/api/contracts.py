@@ -190,6 +190,9 @@ def _write_like(df: pd.DataFrame, path: str) -> None:
         df.to_csv(tmp, sep="\t", index=False)
     elif ext == ".xml":
         df.to_xml(tmp, index=False, parser="etree")
+    elif ext in (".parquet", ".pq"):
+        from backend.utils.file_utils import write_parquet
+        write_parquet(df, tmp)
     else:
         sep = detect_file_info(path).get("delimiter") or ","
         df.to_csv(tmp, sep=sep, index=False)
@@ -211,10 +214,21 @@ def apply_contracts(owner: Optional[str], filename: str, clean_path: str) -> Opt
     the cleaned file) and raises ContractViolation when a 'fail' rule is broken. Returns the outcome, or None
     when no contract applies.
     """
+    df = read_dataset(clean_path)
+    outcome, out = apply_contracts_df(owner, filename, df)
+    if outcome and len(out) != len(df):
+        _write_like(out, clean_path)
+    return outcome
+
+
+def apply_contracts_df(owner: Optional[str], filename: str, df: pd.DataFrame) -> tuple:
+    """
+    apply_contracts on a DataFrame without writing it: (outcome or None, df without the dropped rows, index kept).
+    Raises ContractViolation when a 'fail' rule is broken.
+    """
     matching = contracts_for(owner, filename)
     if not matching:
-        return None
-    df = read_dataset(clean_path)
+        return None, df
     rows_in = len(df)
     rules, applied = [], []
     for c in matching:
@@ -231,6 +245,4 @@ def apply_contracts(owner: Optional[str], filename: str, clean_path: str) -> Opt
                            for r in broken[:5])
         raise engine.ContractViolation(
             f"Data contract violated, nothing was loaded: {detail}{' ...' if len(broken) > 5 else ''}", outcome)
-    if len(out) != rows_in:
-        _write_like(out, clean_path)
-    return outcome
+    return outcome, out
