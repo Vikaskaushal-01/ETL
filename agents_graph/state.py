@@ -28,4 +28,7 @@ class PipelineState(TypedDict):
     circuit_breaker_triggered: Optional[bool]
     error_stack_trace: Optional[str]
     sla_breached: Optional[bool]
+    ml_repair: Optional[Dict[str, Any]]  # summary of the ML repair step (counts, model version, low-confidence fixes)
+    business_insights: Optional[Any]
+    recommendations: Optional[Any]
 
