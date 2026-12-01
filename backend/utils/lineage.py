@@ -88,6 +88,18 @@ def build_lineage(state: dict, filename: str, owner: Optional[str]) -> dict:
         by_column.setdefault(standardize_column_name(col), []).append(
             {"type": "DIRECT", "subtype": subtype, "description": reason, "label": label, "masking": False})
 
+    repair = state.get("ml_repair") or {}
+    for col, info in (repair.get("by_column") or {}).items():
+        methods = ", ".join(f"{n} {m}" for m, n in (info.get("methods") or {}).items())
+        by_column.setdefault(standardize_column_name(col), []).append(
+            {"type": "DIRECT", "subtype": "TRANSFORMATION", "label": "ml repaired", "masking": False,
+             "description": f"ML repair model v{repair.get('model_version')} repaired {info.get('count')} values ({methods})"})
+    if repair.get("cells_repaired"):
+        dataset_steps.append({"type": "INDIRECT", "subtype": "TRANSFORMATION",
+                              "description": f"ML repair model {repair.get('model_key')} v{repair.get('model_version')} repaired "
+                                             f"{repair['cells_repaired']} values in {repair.get('rows_repaired')} rows "
+                                             f"({repair.get('low_confidence', 0)} sent to Human Review)"})
+
     contract_drops = ((state.get("contracts") or {}).get("summary") or {}).get("rows_dropped")
     if contract_drops and not any("contract" in s["description"].lower() for s in dataset_steps):
         dataset_steps.append({"type": "INDIRECT", "subtype": "FILTER",
@@ -140,6 +152,7 @@ def build_lineage(state: dict, filename: str, owner: Optional[str]) -> dict:
             "renamed": sum(1 for c in columns if c["target"] and c["target"] != c["source"]),
             "changed": sum(1 for c in columns if any(s["subtype"] == "TRANSFORMATION" for s in c["transformations"])),
             "dropped": sum(1 for c in columns if c["dropped"]),
+            "ml_repaired": sum(1 for c in columns if any(s.get("label") == "ml repaired" for s in c["transformations"])),
             "loaded": sum(1 for c in columns if c["loaded_to"]),
         },
     }
