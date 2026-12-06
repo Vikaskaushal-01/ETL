@@ -263,17 +263,9 @@ class TransformationAgent:
             except Exception as ex:
                 logger.warning(f"Could not standardize dates in '{col}': {ex}")
 
-        # 5. Fill missing values: by the trained ML repair model (next pipeline step) when it is on,
-        #    otherwise with the rule-based defaults below
-        if metadata.get("defer_imputation"):
-            missing_total = int(df.isnull().sum().sum())
-            if missing_total:
-                logs.append(f"Left {missing_total} missing values for the ML repair model to predict.")
-        else:
-            df = fill_missing_values(df, history, logs)
-
-        # 5b. Apply custom user-defined transformation rules if specified in metadata
+        # 5. User-defined rules first: a person's explicit choice for a column wins over the automatic one
         custom_rules = metadata.get("custom_rules", [])
+        ruled = set()
         if custom_rules and isinstance(custom_rules, list):
             for rule in custom_rules:
                 target_col = rule.get("column")
@@ -282,6 +274,7 @@ class TransformationAgent:
                 if target_col in df.columns:
                     if action == "drop_column":
                         df = df.drop(columns=[target_col])
+                        ruled.add(target_col)
                         history.append({
                             "column_name": target_col,
                             "old_value": "present",
@@ -289,16 +282,32 @@ class TransformationAgent:
                             "reason": "Applied custom rule: drop column"
                         })
                     elif action == "fillna":
+                        n = int(df[target_col].isnull().sum())
                         df[target_col] = df[target_col].fillna(val)
+                        ruled.add(target_col)
                         history.append({
                             "column_name": target_col,
                             "old_value": "nulls",
                             "new_value": str(val),
-                            "reason": f"Applied custom rule: fillna with {val}"
+                            "reason": f"Applied custom rule: filled {n} missing values with {val}",
+                            "strategy": "custom",
+                            "filled": n,
                         })
             logs.append(f"Applied {plural(len(custom_rules), 'custom transformation rule')}.")
 
-        # 6. Save clean dataset
+        # 6. Missing values: each column handled by what a blank means in it (see backend/utils/null_policy.py).
+        #    With the ML repair model on (next pipeline step), exact fills (no discount = 0) and formulas are still
+        #    applied here, estimates are left for the model, and blanks that must stay empty are kept from it
+        null_plan = null_policy.plan_nulls(df, skip=tuple(ruled))
+        if metadata.get("defer_imputation"):
+            null_plan = {col: null_policy.for_model(d) for col, d in null_plan.items()}
+        filled = apply_null_plan(df, null_plan)
+        steps, null_logs = null_history(null_plan, filled)
+        history.extend(steps)
+        logs.extend(null_logs)
+        meaningful = tuple(c for c, d in null_plan.items() if d.get("meaningful"))
+
+        # 7. Save clean dataset
         base_name = os.path.basename(file_path)
         if not os.path.isabs(output_dir):
             PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
