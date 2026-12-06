@@ -80,7 +80,14 @@ def build_lineage(state: dict, filename: str, owner: Optional[str]) -> dict:
         if col == "all":
             dataset_steps.append({"type": "INDIRECT", "subtype": "FILTER", "description": reason})
             continue
-        subtype, label = _classify(reason)
+        strategy = step.get("strategy")
+        if strategy == "keep":
+            continue  # blanks deliberately left empty: the column passes through unchanged
+        if strategy:  # missing-value steps say what they did; their reasons quote the column's meaning
+            derived = bool((step.get("decision") or {}).get("formula"))
+            subtype, label = "TRANSFORMATION", "derived" if derived else "missing values filled"
+        else:
+            subtype, label = _classify(reason)
         if label == "dropped":
             dropped.add(standardize_column_name(col))
         if label == "renamed":
