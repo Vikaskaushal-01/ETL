@@ -114,3 +114,66 @@ ROLE_LABELS = {
     "count": "a count", "flag": "a yes/no flag", "quantity": "a quantity", "amount": "an amount or numeric attribute",
     "number": "a number", "category": "a category", "text": "text", "empty": "an empty column",
 }
+
+
+def is_date_column_name(col: str) -> bool:
+    """Matches date-like column names as whole tokens, so e.g. 'runtime_sec' or 'candidate' are not dates."""
+    return bool(_DATE_NAME_RE.search(str(col).lower()))
+
+
+def tokens(col) -> list:
+    return [t for t in re.split(r"[^a-z0-9]+", str(col).lower()) if t]
+
+
+def missing_mask(series: pd.Series) -> pd.Series:
+    """True where a cell is empty or a null placeholder ("", "N/A", "null", ...)."""
+    mask = series.isna()
+    if pd.api.types.is_object_dtype(series) or pd.api.types.is_string_dtype(series):
+        mask = mask | series.astype(str).str.strip().str.lower().isin(NULL_TOKENS)
+    return mask.fillna(True).astype(bool)
+
+
+def to_numbers(series: pd.Series) -> pd.Series:
+    """Numbers in a column, reading "$1,250.00" and "(30)" style values; anything else is NaN."""
+    if pd.api.types.is_bool_dtype(series):
+        return pd.Series(np.nan, index=series.index)
+    if pd.api.types.is_numeric_dtype(series):
+        return pd.to_numeric(series, errors="coerce").astype(float)
+    text = series.astype(str).str.strip()
+    negative = text.str.startswith("(") & text.str.endswith(")")
+    cleaned = text.str.replace(r"[\s,$€£₹¥()]", "", regex=True)
+    nums = pd.to_numeric(cleaned.where(text.str.match(_MONEY_RE)), errors="coerce")
+    return nums.where(~negative, -nums.abs()).astype(float)
+
+
+def lossless_numbers(series: pd.Series) -> Optional[pd.Series]:
+    """The column as numbers when every filled value is one (so nothing is lost), else None."""
+    if pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series):
+        return None
+    filled = ~missing_mask(series)
+    if not filled.any():
+        return None
+    text = series[filled].astype(str).str.strip()
+    # Leading zeros ("00123", zip and account codes) would be lost as numbers
+    if text.str.match(r"^-?0\d").any():
+        return None
+    nums = to_numbers(series)
+    if nums[filled].notna().all():
+        nums = nums.where(filled)
+        if (nums.dropna() % 1 == 0).all():
+            return nums.astype("Int64")
+        return nums
+    return None
+
+
+def _is_integer(values: pd.Series) -> bool:
+    return len(values) > 0 and bool((values % 1 == 0).all())
+
+
+def _number(value: float, integer: bool):
+    return int(round(value)) if integer else round(float(value), 4)
+
+
+def _bool_tokens(values: pd.Series) -> Optional[set]:
+    lowered = set(values.astype(str).str.strip().str.lower().unique())
+    return lowered if lowered and lowered <= (TRUE_TOKENS | FALSE_TOKENS) and len(lowered) <= 2 else None
