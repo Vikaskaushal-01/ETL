@@ -223,3 +223,57 @@ def column_role(df: pd.DataFrame, col: str, missing: Optional[pd.Series] = None)
         return "category"
     lengths = observed.astype(str).str.len()
     return "free_text" if lengths.median() > 40 else "text"
+
+
+def _group_candidates(df: pd.DataFrame, col: str, roles: dict) -> list:
+    out = []
+    for g in df.columns:
+        # Groups are categories (product, region, plan, yes/no), never numbers or keys
+        if g == col or roles.get(g) not in ("category", "flag"):
+            continue
+        n = df[g].nunique(dropna=True)
+        if 2 <= n <= GROUP_MAX_GROUPS and n < 0.5 * len(df):
+            out.append(g)
+    return out
+
+
+def best_numeric_group(df: pd.DataFrame, col: str, nums: pd.Series, roles: dict) -> Optional[tuple]:
+    """(group column, spread ratio): the column whose groups best explain the numbers, if any does."""
+    observed = nums.dropna()
+    if len(observed) < 10:
+        return None
+    overall = float(observed.std())
+    if not overall or not np.isfinite(overall):
+        return None
+    best = None
+    for g in _group_candidates(df, col, roles):
+        keys = df.loc[observed.index, g].astype(str).where(~missing_mask(df.loc[observed.index, g]))
+        frame = pd.DataFrame({"g": keys, "v": observed}).dropna()
+        sizes = frame.groupby("g")["v"].transform("size")
+        frame = frame[sizes >= GROUP_MIN_ROWS]
+        if len(frame) < 0.5 * len(observed) or frame["g"].nunique() < 2:
+            continue
+        within = float(np.sqrt(((frame["v"] - frame.groupby("g")["v"].transform("mean")) ** 2).mean()))
+        ratio = within / overall
+        if ratio <= GROUP_EXPLAINS and (best is None or ratio < best[1]):
+            best = (g, ratio)
+    return best
+
+
+def best_text_group(df: pd.DataFrame, col: str, observed_mask: pd.Series, roles: dict) -> Optional[tuple]:
+    """(group column, accuracy): the column whose groups nearly determine this text column, if any."""
+    values = df.loc[observed_mask, col].astype(str).str.strip()
+    if len(values) < 10:
+        return None
+    baseline = values.value_counts(normalize=True).iloc[0]
+    best = None
+    for g in _group_candidates(df, col, roles):
+        keys = df.loc[observed_mask, g].astype(str).where(~missing_mask(df.loc[observed_mask, g]))
+        frame = pd.DataFrame({"g": keys, "v": values}).dropna()
+        if len(frame) < 0.5 * len(values):
+            continue
+        modes = frame.groupby("g")["v"].agg(lambda s: s.value_counts().index[0])
+        accuracy = float((frame["v"] == frame["g"].map(modes)).mean())
+        if accuracy >= GROUP_MODE_ACCURACY and accuracy > baseline + 0.1 and (best is None or accuracy > best[1]):
+            best = (g, accuracy)
+    return best
