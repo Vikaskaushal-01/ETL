@@ -1,0 +1,116 @@
+"""
+Missing-value policy: decides, column by column, what an empty cell *means* and how to handle it.
+
+A blank is not always "unknown". In a `discount` column it usually means "no discount" (so 0 is the
+true value); in `delivered_at` it means "not delivered yet" (the blank itself is information); in a
+`heart_rate` column it means "not measured", and any number put there, 0 most of all, is a made-up
+reading. Filling every numeric blank with 0 and every text blank with "Unknown" ignores all of that.
+
+`plan_nulls` looks at each column's name, its values and its relationship with the other columns and
+returns one decision per column with the reason in plain words:
+
+    role            what a blank means                       strategy
+    identifier      unknown key/contact (never guessed)      keep
+    name/free text  nothing was written                      keep
+    event date      it has not happened yet                  keep (meaningful)
+    date            unknown date (never guessed)             keep
+    measurement     not measured (a guess is a fake reading) keep
+    zero default    none happened (discount, refund, bonus)  0
+    count           0 if the column never records 0, else    0 / median
+                    the typical count
+    flag            "not ticked" when only one value is used the opposite value
+    quantity        the usual quantity                       most common / median
+    derived         computed from other columns              the formula (e.g. qty * unit_price)
+    amount/number   estimated from the most similar rows     median of its group / overall median
+    category        unknown category, kept visible           "Unknown" / mode of its group
+
+The same decisions drive the Transformation Agent (automatic cleaning), the Review Agent (why a
+decision needs a human, and which fix it recommends) and the Human Review data editor.
+"""
+import re
+from typing import Optional
+
+import numpy as np
+import pandas as pd
+
+NULL_TOKENS = {"", "nan", "none", "null", "n/a", "na", "-", "#n/a", "nat", "nil"}
+UNKNOWN = "Unknown"
+
+# A column is numeric when this share of its filled values are numbers
+NUMERIC_SHARE = 0.95
+# Above this share missing, averages and group values are estimated from too little real data
+MAX_IMPUTE_SHARE = 0.60
+# A plain number column of unknown meaning is only estimated while few values are missing
+GENERIC_IMPUTE_SHARE = 0.30
+# A group column explains a numeric column when the spread inside its groups is this small a share of the
+# overall spread; at STRONG it is close to a lookup (each product has one price) and is used automatically
+GROUP_EXPLAINS = 0.70
+GROUP_STRONG = 0.25
+GROUP_MIN_ROWS = 2
+GROUP_MAX_GROUPS = 200
+# A text column is predicted by a group column when that group's most common value is right this often
+GROUP_MODE_ACCURACY = 0.90
+# A column is derived from two others when the formula reproduces it on this share of complete rows
+DERIVED_MATCH = 0.95
+DERIVED_MIN_ROWS = 10
+DERIVED_MAX_INPUTS = 20
+DERIVED_SAMPLE_ROWS = 5000
+CATEGORY_MAX_DISTINCT = 50
+CATEGORY_MAX_SHARE = 0.20
+MAX_COLUMNS = 200
+
+_DATE_NAME_RE = re.compile(r"(^|_)(date|datetime|timestamp|time|dt|dob|created_at|updated_at)(_|$)|_at$|_on$")
+_MONEY_RE = re.compile(r"^\(?-?\s*[$€£₹¥]?\s*-?\d[\d,]*(\.\d+)?\)?$")
+TRUE_TOKENS = {"true", "yes", "y", "1", "t"}
+FALSE_TOKENS = {"false", "no", "n", "0", "f"}
+OPPOSITE = {"true": "false", "yes": "no", "y": "n", "1": "0", "t": "f",
+            "false": "true", "no": "yes", "n": "y", "0": "1", "f": "t"}
+
+ID_SUFFIXES = ("id", "key", "uuid", "guid", "code", "sku", "ean", "upc", "isbn", "pk", "ref", "number", "no", "num")
+CONTACT_TOKENS = {"email", "mail", "phone", "mobile", "tel", "ssn", "pan", "aadhaar", "aadhar", "passport", "iban", "account",
+                  "gstin", "vin", "imei", "ip", "url", "website"}
+NAME_TOKENS = {"name", "firstname", "lastname", "fullname", "surname", "username", "company", "organisation", "organization"}
+FREE_TEXT_TOKENS = {"description", "desc", "comment", "comments", "note", "notes", "remark", "remarks", "feedback", "review",
+                    "message", "text", "address", "street", "summary", "details", "detail", "reason", "body", "title",
+                    "subject", "instructions", "bio", "memo"}
+EVENT_DATE_TOKENS = {"end", "ended", "ending", "close", "closed", "closing", "resolved", "resolution", "completed", "completion",
+                     "complete", "delivered", "delivery", "shipped", "ship", "cancelled", "canceled", "cancellation",
+                     "terminated", "termination", "exit", "discharge", "discharged", "expiry", "expires", "expiration",
+                     "death", "deceased", "returned", "refunded", "paid", "payment", "last", "churn", "churned", "left",
+                     "finished", "finish", "deleted", "archived", "approved", "rejected", "settled", "deactivated",
+                     "unsubscribed", "renewal", "followup", "due"}
+ZERO_TOKENS = {"discount", "discounts", "refund", "refunds", "rebate", "rebates", "bonus", "bonuses", "commission", "commissions",
+               "tip", "tips", "overtime", "penalty", "penalties", "fine", "fines", "fee", "fees", "surcharge", "cashback",
+               "coupon", "voucher", "deduction", "deductions", "adjustment", "adjustments", "returns", "defects", "defect",
+               "errors", "failures", "complaints", "incidents", "claims", "cancellations", "clicks", "impressions", "likes",
+               "shares", "downloads", "absences", "absent", "late", "lates", "chargebacks", "chargeback", "writeoff",
+               "overdue", "arrears", "allowance", "incentive", "incentives", "waiver", "credits", "promo", "promotion",
+               "shipping", "freight", "donation", "donations", "dividend", "dividends"}
+COUNT_PREFIXES = ("num", "n", "no", "count", "cnt", "number", "total", "nb")
+COUNT_TOKENS = {"count", "counts", "cnt", "visits", "views", "orders", "purchases", "transactions", "sessions", "calls",
+                "attempts", "logins", "items", "tickets", "children", "dependents", "dependants", "employees", "members"}
+QUANTITY_TOKENS = {"quantity", "qty", "units", "unit_count", "pieces", "pcs"}
+FLAG_PREFIXES = ("is", "has", "was", "can", "should", "did", "does", "will", "opt", "flag")
+FLAG_TOKENS = {"flag", "active", "enabled", "verified", "subscribed", "optin", "opted", "consent", "eligible", "approved_flag"}
+MEASUREMENT_TOKENS = {"temperature", "temp", "bp", "systolic", "diastolic", "pressure", "glucose", "sugar", "cholesterol",
+                      "heart", "hr", "pulse", "bpm", "spo2", "oxygen", "bmi", "weight", "height", "reading", "readings",
+                      "sensor", "measurement", "measured", "score", "scores", "rating", "ratings", "marks", "mark", "grade",
+                      "test", "lab", "concentration", "ph", "humidity", "voltage",
+                      "speed", "latitude", "longitude", "lat", "lon", "lng", "elevation", "altitude", "hemoglobin", "hba1c",
+                      "creatinine", "respiratory", "rr", "saturation", "dose", "dosage", "pm25", "pm10", "aqi", "rainfall",
+                      "precipitation", "wind", "co2", "nps", "csat", "iq", "gpa", "cgpa", "percentile", "rank", "vital",
+                      "vitals", "insulin", "platelets", "wbc", "rbc"}
+MONEY_TOKENS = {"price", "cost", "rate", "salary", "wage", "wages", "income", "pay", "fare", "rent", "premium", "mrp",
+                "amount", "revenue", "sales", "value", "spend", "spent", "budget", "balance", "profit", "margin", "age",
+                "duration", "tenure", "distance", "size", "area", "capacity", "stock", "inventory"}
+
+# Roles whose blank carries information, so it is not counted against data quality
+MEANINGFUL_ROLES = ("event_date", "free_text")
+
+ROLE_LABELS = {
+    "identifier": "an identifier or contact detail", "name": "a name", "free_text": "free text",
+    "event_date": "the date of an event that may not have happened yet", "date": "a date",
+    "measurement": "a measured or observed value", "zero_default": "an amount that only exists when something happened",
+    "count": "a count", "flag": "a yes/no flag", "quantity": "a quantity", "amount": "an amount or numeric attribute",
+    "number": "a number", "category": "a category", "text": "text", "empty": "an empty column",
+}
