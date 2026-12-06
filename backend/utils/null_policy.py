@@ -277,3 +277,46 @@ def best_text_group(df: pd.DataFrame, col: str, observed_mask: pd.Series, roles:
         if accuracy >= GROUP_MODE_ACCURACY and accuracy > baseline + 0.1 and (best is None or accuracy > best[1]):
             best = (g, accuracy)
     return best
+
+
+def find_formula(df: pd.DataFrame, col: str, numbers: dict) -> Optional[dict]:
+    """A product or sum of two other columns that reproduces this one on its complete rows."""
+    target = numbers[col]
+    known = target.dropna()
+    if len(known) < DERIVED_MIN_ROWS or not known.std():
+        return None
+    # Matching is tested on a sample of complete rows, so wide files stay fast
+    sample = known.index[:DERIVED_SAMPLE_ROWS]
+    blanks = target.index[target.isna()]
+    others = [c for c in numbers if c != col][:DERIVED_MAX_INPUTS]
+    candidates = []
+    for i, a in enumerate(others):
+        for b in others[i + 1:]:
+            for kind in ("product", "sum"):
+                xa, xb = numbers[a].loc[sample], numbers[b].loc[sample]
+                values = xa * xb if kind == "product" else xa + xb
+                both = values.notna()
+                if both.sum() < DERIVED_MIN_ROWS:
+                    continue
+                t = target.loc[sample][both]
+                tolerance = np.maximum(0.005 * t.abs(), 0.01)
+                match = float(((t - values[both]).abs() <= tolerance).mean())
+                if match < DERIVED_MATCH:
+                    continue
+                # The formula must be able to fill something: rows where the column is empty but the inputs are not
+                if (numbers[a].loc[blanks].notna() & numbers[b].loc[blanks].notna()).any():
+                    candidates.append((match, kind, a, b))
+    if not candidates:
+        return None
+    match, kind, a, b = max(candidates)
+    return {"kind": kind, "columns": [a, b], "match": round(match, 4)}
+
+
+def formula_text(formula: dict) -> str:
+    a, b = formula["columns"]
+    return f"{a} {'*' if formula['kind'] == 'product' else '+'} {b}"
+
+
+def evaluate_formula(df: pd.DataFrame, formula: dict) -> pd.Series:
+    a, b = (to_numbers(df[c]) if c in df.columns else pd.Series(np.nan, index=df.index) for c in formula["columns"])
+    return a * b if formula["kind"] == "product" else a + b
