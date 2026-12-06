@@ -19,6 +19,92 @@ def standardize_column_name(col) -> str:
     return str(col).strip().lower().replace(" ", "_").replace("-", "_").replace(".", "_")
 
 
+def blank_placeholders(df: pd.DataFrame) -> None:
+    """Trims text cells and turns null placeholders ("", "N/A", "null", "-", ...) into real nulls, in place."""
+    for col in df.columns:
+        if pd.api.types.is_object_dtype(df[col]) or pd.api.types.is_string_dtype(df[col]):
+            try:
+                trimmed = df[col].where(df[col].isna(), df[col].astype(str).str.strip())
+                df[col] = trimmed.where(~null_policy.missing_mask(trimmed), None)
+            except Exception:
+                pass
+
+
+def numeric_columns(df: pd.DataFrame) -> list:
+    """Text columns whose every value is a number ("$1,250.00", "42"), safe to store as numbers."""
+    roles = {}
+    out = []
+    for col in df.columns:
+        if null_policy.lossless_numbers(df[col]) is None:
+            continue
+        roles[col] = null_policy.column_role(df, col)
+        if roles[col] not in ("identifier", "date", "event_date", "flag", "name"):
+            out.append(col)
+    return out
+
+
+def cast_numbers(df: pd.DataFrame, columns: list) -> list:
+    """Converts the given columns to numbers where it loses nothing, in place; returns the converted ones."""
+    done = []
+    for col in columns:
+        if col in df.columns:
+            nums = null_policy.lossless_numbers(df[col])
+            if nums is not None:
+                df[col] = nums
+                done.append(col)
+    return done
+
+
+def apply_null_plan(df: pd.DataFrame, plan: dict) -> dict:
+    """Fills each column as its decision says, in place; returns {column: cells filled}."""
+    return {col: null_policy.apply_decision(df, decision) for col, decision in plan.items()}
+
+
+def null_history(plan: dict, filled: dict) -> tuple:
+    """Transformation-history steps and log lines describing every missing-value decision."""
+    steps, logs = [], []
+    for col, d in plan.items():
+        n_missing, n_filled = d["missing"], filled.get(col, 0)
+        if n_filled:
+            steps.append({
+                "column_name": col,
+                "old_value": "Nulls present",
+                "new_value": null_policy.describe_fill(d),
+                "reason": f"Filled {n_filled} of {n_missing} missing values: {d['reason']}",
+                "strategy": d["strategy"],
+                "role": d["role"],
+                "filled": n_filled,
+                "decision": null_policy.public(d),
+            })
+            logs.append(f"'{col}' ({d['role'].replace('_', ' ')}): filled {n_filled} of {n_missing} blanks with "
+                        f"{null_policy.describe_fill(d)}.")
+        if n_missing - n_filled > 0 and d["strategy"] == "model":
+            steps.append({
+                "column_name": col,
+                "old_value": "Missing values left for the model",
+                "new_value": "predicted by the ML repair model",
+                "reason": f"Left {n_missing - n_filled} missing values for the ML repair model to predict: {d['reason']}",
+                "strategy": "model",
+                "role": d["role"],
+                "filled": 0,
+                "decision": null_policy.public(d),
+            })
+            logs.append(f"'{col}' ({d['role'].replace('_', ' ')}): left {n_missing - n_filled} blanks for the ML repair model to predict.")
+        elif n_missing - n_filled > 0:
+            steps.append({
+                "column_name": col,
+                "old_value": "Missing values kept",
+                "new_value": "kept empty",
+                "reason": f"Kept {n_missing - n_filled} missing values empty: {d['reason']}",
+                "strategy": "keep",
+                "role": d["role"],
+                "filled": 0,
+                "decision": null_policy.public(d),
+            })
+            logs.append(f"'{col}' ({d['role'].replace('_', ' ')}): kept {n_missing - n_filled} blanks empty on purpose.")
+    return steps, logs
+
+
 def parse_dates(series: pd.Series) -> pd.Series:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
