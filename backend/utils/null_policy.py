@@ -518,3 +518,30 @@ def describe_fill(decision: dict) -> str:
     elif strategy == "model":
         parts.append("the ML repair model's prediction")
     return ", then ".join(parts) if parts else "kept empty"
+
+
+def is_exact(decision: dict) -> bool:
+    """A fill whose value follows from what the blank means (no discount = 0, unticked box), not an estimate."""
+    return decision["strategy"] == "value" and decision["role"] in ("zero_default", "count", "flag") \
+        and (decision["role"] == "flag" or decision.get("value") == 0)
+
+
+def for_model(decision: dict) -> dict:
+    """
+    The part of a decision the policy still applies when a trained model predicts the estimates: exact fills
+    and formulas are applied; estimates (medians, group values, "Unknown") are left for the model, marked
+    `strategy: "model"`. Blanks the policy keeps empty stay "keep", and the model is told to leave them.
+    """
+    if decision["strategy"] == "keep" or is_exact(decision):
+        return decision
+    return {**decision, "strategy": "model"}
+
+
+def keep_columns(plan: dict) -> list:
+    """Columns whose blanks must stay empty, whoever fills the rest."""
+    return [c for c, d in plan.items() if d["strategy"] == "keep"]
+
+
+def public(decision: dict) -> dict:
+    """A decision without its lookup tables, small enough to store with the run."""
+    return {k: v for k, v in decision.items() if k != "group_values"}
