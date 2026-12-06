@@ -16,6 +16,8 @@ function paletteCommands() {
         { group: 'Pages', icon: 'fa-diagram-project', label: 'Pipeline', hint: 'Live data flow monitor', run: go('pipeline-monitor-page') },
         { group: 'Pages', icon: 'fa-calendar-check', label: 'Schedules', hint: 'Ingest a URL on an interval', run: go('schedules-view') },
         { group: 'Pages', icon: 'fa-shield-halved', label: 'Data Quality', hint: 'Anomalies, freshness and data contracts', run: go('quality-view') },
+        { group: 'Pages', icon: 'fa-brain', label: 'ML Models', hint: 'Trained data-repair models, accuracy and versions', run: go('ml-view') },
+        { group: 'Actions', icon: 'fa-graduation-cap', label: 'Retrain repair models', hint: 'Train a new version of every ML repair model', run: () => { go('ml-view')(); window.trainMlModel && window.trainMlModel(null); } },
         { group: 'Actions', icon: 'fa-file-signature', label: 'New data contract', hint: 'Rules checked before loading', run: () => { go('quality-view')(); window.openContractEditor && window.openContractEditor(); } },
         { group: 'Pages', icon: 'fa-user-shield', label: 'Human Review', hint: 'Files that need a human decision', run: go('review-view') },
         { group: 'Pages', icon: 'fa-clock-rotate-left', label: 'History', hint: 'Every run and its results', run: go('history-view') },
@@ -227,7 +229,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
         if (document.getElementById('main-app-container')?.classList.contains('app-hidden')) return;
         const key = e.key.toLowerCase();
-        const goTargets = { d: 'dashboard-view', p: 'pipeline-monitor-page', h: 'history-view', s: 'schedules-view', r: 'review-view', q: 'quality-view' };
+        const goTargets = { d: 'dashboard-view', p: 'pipeline-monitor-page', h: 'history-view', s: 'schedules-view', r: 'review-view', q: 'quality-view', m: 'ml-view' };
         if (Date.now() - pendingGo < 1200 && goTargets[key]) {
             pendingGo = 0;
             window.closeSheet && window.closeSheet();

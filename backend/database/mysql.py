@@ -49,6 +49,11 @@ else:
         engine = create_engine(
             DATABASE_URL,
             pool_pre_ping=True,
+            # parallel pipeline runs, the scheduler and API requests share the pool; connections are recycled
+            # before MySQL's wait_timeout closes them ("MySQL server has gone away")
+            pool_size=int(os.getenv("DB_POOL_SIZE", "10")),
+            max_overflow=int(os.getenv("DB_MAX_OVERFLOW", "20")),
+            pool_recycle=int(os.getenv("DB_POOL_RECYCLE", "1800")),
             connect_args={"connect_timeout": 2}
         )
         with engine.connect():

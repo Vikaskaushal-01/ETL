@@ -62,13 +62,11 @@ def read_dataset(file_path: str, nrows: int = None) -> pd.DataFrame:
     if READ_CACHE_ENTRIES <= 0:
         return _read_dataset(file_path, nrows)
     try:
-        digest = hashlib.blake2b(digest_size=16)
-        with open(file_path, "rb") as f:
-            for chunk in iter(lambda: f.read(1 << 20), b""):
-                digest.update(chunk)
+        # size + nanosecond mtime identify the file version without reading (and hashing) a large file each time
+        st = os.stat(file_path)
     except OSError:
         return _read_dataset(file_path, nrows)
-    key = (os.path.abspath(file_path), digest.hexdigest(), nrows)
+    key = (os.path.abspath(file_path), st.st_size, st.st_mtime_ns, nrows)
     now = time.time()
     with _read_cache_lock:
         for k in [k for k, (_, at) in _read_cache.items() if now - at > READ_CACHE_SECONDS]:
@@ -83,6 +81,31 @@ def read_dataset(file_path: str, nrows: int = None) -> pd.DataFrame:
         while len(_read_cache) > READ_CACHE_ENTRIES:
             _read_cache.popitem(last=False)
     return df.copy()
+
+
+def parquet_available() -> bool:
+    try:
+        import pyarrow  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def write_parquet(df: pd.DataFrame, path: str) -> str:
+    """
+    Writes df as Parquet (snappy). Text columns that mix types (numbers and words after cleaning) are stored as
+    strings so the file always has a valid schema; missing values stay null.
+    """
+    out = df.copy()
+    out.columns = [str(c) for c in out.columns]
+    try:
+        out.to_parquet(path, index=False, compression="snappy")
+    except Exception:
+        for c in out.columns:
+            if out[c].dtype == object or str(out[c].dtype).startswith("string"):
+                out[c] = out[c].map(lambda v: None if v is None or (isinstance(v, float) and v != v) else str(v))
+        out.to_parquet(path, index=False, compression="snappy")
+    return path
 
 
 def clear_read_cache():
@@ -337,9 +360,15 @@ def _read_dataset(file_path: str, nrows: int = None) -> pd.DataFrame:
     # 11. Parquet / Feather / ORC / Pickle
     elif file_type in ["parquet", "pq"]:
         try:
+            if nrows is not None:
+                # previews read only the first row groups instead of the whole file
+                import pyarrow.parquet as pq
+                pf = pq.ParquetFile(file_path)
+                batch = next(pf.iter_batches(batch_size=max(1, nrows)), None)
+                return batch.to_pandas() if batch is not None else pf.schema_arrow.empty_table().to_pandas()
             return pd.read_parquet(file_path)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"Parquet read failed for {file_path}: {e}")
     elif file_type in ["feather", "ft"]:
         try:
             return pd.read_feather(file_path)

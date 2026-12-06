@@ -61,10 +61,29 @@ def run_openlineage(batch_id: str, db: Session = Depends(get_db), x_user_email: 
     return lineage_utils.openlineage_events(batch_id, state, lineage, filename)
 
 
+# Anomalies in these metrics mean the data changed, so the dataset's repair model is retrained
+DRIFT_METRICS = ("columns", "missing_pct", "rejected_pct", "repaired_pct", "quality_after")
+
+
+def _flag_model_drift(batch_id: str, result) -> None:
+    if not result or not result.get("anomalies"):
+        return
+    drifted = [a for a in result["anomalies"] if a["metric"] in DRIFT_METRICS]
+    if not drifted:
+        return
+    from backend.api.pipeline import read_pipeline_state
+    from ml import registry
+    repair = read_pipeline_state(f"pipe_{batch_id}").get("ml_repair") or {}
+    if repair.get("model_key"):
+        registry.flag_drift(repair.get("owner"), repair["model_key"], "; ".join(a["message"] for a in drifted[:2]))
+        logger.info(f"Repair model {repair['model_key']} flagged for retraining: observability drift in {batch_id}")
+
+
 def after_run(batch_id: str) -> None:
     """Called when a run finishes: baseline comparison, then OpenLineage emission (when configured)."""
     try:
-        observability.observe_run(batch_id)
+        result = observability.observe_run(batch_id)
+        _flag_model_drift(batch_id, result)
     except Exception as e:
         logger.exception(f"Observability check failed for {batch_id}: {e}")
     if not lineage_utils.OPENLINEAGE_URL:

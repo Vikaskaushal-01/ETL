@@ -176,11 +176,37 @@ def recover_interrupted_runs() -> None:
         db.close()
 
 
+# Repair models are retrained when enough new clean rows arrived or observability detected drift
+ML_RETRAIN_EVERY_TICKS = max(1, int(os.getenv("ML_RETRAIN_CHECK_TICKS", "10")))
+_ml_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ml-retrain")
+_ml_future = None
+
+
+def retrain_models() -> None:
+    """Starts the automatic retraining check in the background unless one is still running."""
+    global _ml_future
+    if _ml_future is not None and not _ml_future.done():
+        return
+
+    def job():
+        try:
+            from ml import runtime as ml_runtime
+            for item in ml_runtime.retrain_due():
+                logger.info(f"Retrained repair model {item['dataset_type']} v{item['version']} ({item['reason']})")
+        except Exception as e:
+            logger.error(f"Automatic model retraining failed: {e}")
+    _ml_future = _ml_executor.submit(job)
+
+
 def _loop() -> None:
     logger.info(f"Scheduler started (every {TICK_SECONDS}s, up to {MAX_PARALLEL_RUNS} parallel runs)")
+    ticks = 0
     while not _stop.wait(TICK_SECONDS):
         recover_interrupted_runs()
         tick()
+        ticks += 1
+        if ticks % ML_RETRAIN_EVERY_TICKS == 0:
+            retrain_models()
 
 
 def start() -> None:

@@ -1,27 +1,108 @@
 import os
 import logging
-import re
 import time
 import warnings
 import pandas as pd
+from backend.utils import null_policy
 from backend.utils.file_utils import read_dataset, clear_cleaned_data_folder, detect_file_info
+from backend.utils.null_policy import is_date_column_name  # noqa: F401 (imported from here by other modules)
 from backend.utils.text import plural
 
 logger = logging.getLogger("etl_transformation_agent")
 
 # Share of non-null values that must parse as dates before a column is rewritten to ISO format
 DATE_PARSE_THRESHOLD = 0.8
-_DATE_NAME_RE = re.compile(r"(^|_)(date|datetime|timestamp|time|dt|dob|created_at|updated_at)(_|$)|_at$|_on$")
-
-
-def is_date_column_name(col: str) -> bool:
-    """Matches date-like column names as whole tokens, so e.g. 'runtime_sec' or 'candidate' are not dates."""
-    return bool(_DATE_NAME_RE.search(str(col).lower()))
 
 
 def standardize_column_name(col) -> str:
     """Header naming used for cleaned datasets: trimmed, lower-case snake_case."""
     return str(col).strip().lower().replace(" ", "_").replace("-", "_").replace(".", "_")
+
+
+def blank_placeholders(df: pd.DataFrame) -> None:
+    """Trims text cells and turns null placeholders ("", "N/A", "null", "-", ...) into real nulls, in place."""
+    for col in df.columns:
+        if pd.api.types.is_object_dtype(df[col]) or pd.api.types.is_string_dtype(df[col]):
+            try:
+                trimmed = df[col].where(df[col].isna(), df[col].astype(str).str.strip())
+                df[col] = trimmed.where(~null_policy.missing_mask(trimmed), None)
+            except Exception:
+                pass
+
+
+def numeric_columns(df: pd.DataFrame) -> list:
+    """Text columns whose every value is a number ("$1,250.00", "42"), safe to store as numbers."""
+    roles = {}
+    out = []
+    for col in df.columns:
+        if null_policy.lossless_numbers(df[col]) is None:
+            continue
+        roles[col] = null_policy.column_role(df, col)
+        if roles[col] not in ("identifier", "date", "event_date", "flag", "name"):
+            out.append(col)
+    return out
+
+
+def cast_numbers(df: pd.DataFrame, columns: list) -> list:
+    """Converts the given columns to numbers where it loses nothing, in place; returns the converted ones."""
+    done = []
+    for col in columns:
+        if col in df.columns:
+            nums = null_policy.lossless_numbers(df[col])
+            if nums is not None:
+                df[col] = nums
+                done.append(col)
+    return done
+
+
+def apply_null_plan(df: pd.DataFrame, plan: dict) -> dict:
+    """Fills each column as its decision says, in place; returns {column: cells filled}."""
+    return {col: null_policy.apply_decision(df, decision) for col, decision in plan.items()}
+
+
+def null_history(plan: dict, filled: dict) -> tuple:
+    """Transformation-history steps and log lines describing every missing-value decision."""
+    steps, logs = [], []
+    for col, d in plan.items():
+        n_missing, n_filled = d["missing"], filled.get(col, 0)
+        if n_filled:
+            steps.append({
+                "column_name": col,
+                "old_value": "Nulls present",
+                "new_value": null_policy.describe_fill(d),
+                "reason": f"Filled {n_filled} of {n_missing} missing values: {d['reason']}",
+                "strategy": d["strategy"],
+                "role": d["role"],
+                "filled": n_filled,
+                "decision": null_policy.public(d),
+            })
+            logs.append(f"'{col}' ({d['role'].replace('_', ' ')}): filled {n_filled} of {n_missing} blanks with "
+                        f"{null_policy.describe_fill(d)}.")
+        if n_missing - n_filled > 0 and d["strategy"] == "model":
+            steps.append({
+                "column_name": col,
+                "old_value": "Missing values left for the model",
+                "new_value": "predicted by the ML repair model",
+                "reason": f"Left {n_missing - n_filled} missing values for the ML repair model to predict: {d['reason']}",
+                "strategy": "model",
+                "role": d["role"],
+                "filled": 0,
+                "decision": null_policy.public(d),
+            })
+            logs.append(f"'{col}' ({d['role'].replace('_', ' ')}): left {n_missing - n_filled} blanks for the ML repair model to predict.")
+        elif n_missing - n_filled > 0:
+            steps.append({
+                "column_name": col,
+                "old_value": "Missing values kept",
+                "new_value": "kept empty",
+                "reason": f"Kept {n_missing - n_filled} missing values empty: {d['reason']}",
+                "strategy": "keep",
+                "role": d["role"],
+                "filled": 0,
+                "decision": null_policy.public(d),
+            })
+            logs.append(f"'{col}' ({d['role'].replace('_', ' ')}): kept {n_missing - n_filled} blanks empty on purpose.")
+    return steps, logs
 
 
 def parse_dates(series: pd.Series) -> pd.Series:
@@ -36,14 +117,30 @@ def parse_dates(series: pd.Series) -> pd.Series:
                 return pd.Series(parsed.array.take(codes, allow_fill=True), index=series.index, name=series.name)
         return pd.to_datetime(series, errors="coerce", format="mixed")
 
-def measure_quality(df: pd.DataFrame) -> float:
-    """Share of non-null cells, penalized by duplicate rows, as a 0-100 score."""
+def measure_quality(df: pd.DataFrame, meaningful_nulls: tuple = ()) -> float:
+    """
+    Share of non-null cells, penalized by duplicate rows, as a 0-100 score. Blanks in `meaningful_nulls`
+    columns carry information (an empty delivery date = not delivered yet) and do not count as missing.
+    """
     total_elems = df.shape[0] * df.shape[1]
     if total_elems == 0:
         return 100.0
-    missing = int(df.isnull().sum().sum())
+    missing = int(df.drop(columns=[c for c in meaningful_nulls if c in df.columns]).isnull().sum().sum())
     dups = int(df.duplicated().sum())
     return round(max(0.0, (total_elems - missing - dups) / total_elems * 100), 2)
+
+
+def fill_missing_values(df: pd.DataFrame, history: list, logs: list) -> pd.DataFrame:
+    """
+    Fills missing values by what a blank means in each column (backend/utils/null_policy.py). Used when the
+    ML repair model is switched off or cannot run; otherwise the model predicts the estimates.
+    """
+    plan = null_policy.plan_nulls(df)
+    filled = apply_null_plan(df, plan)
+    steps, lines = null_history(plan, filled)
+    history.extend(steps)
+    logs.extend(lines)
+    return df
 
 
 class TransformationAgent:
@@ -111,17 +208,21 @@ class TransformationAgent:
                 })
         logs.append("Standardized all column headers to snake_case.")
 
-        # 2. Trim whitespaces in string columns
-        for col in df.columns:
-            if df[col].dtype == object:
-                # check if there are string values
-                try:
-                    trimmed = df[col].astype(str).str.strip()
-                    # Replace "nan" or "None" back with actual None/null if they were converted
-                    trimmed = trimmed.replace({"nan": None, "None": None, "": None})
-                    df[col] = trimmed
-                except Exception:
-                    pass
+        # 2. Trim whitespaces in string columns and turn null placeholders ("N/A", "null", "-") into nulls
+        blank_placeholders(df)
+
+        # 2b. Text columns holding only numbers ("$1,250.00") become numbers; nothing is lost, so nothing is guessed.
+        #     With the ML repair model on, formats are its job: it repairs them with a logged, undoable repair
+        cast_cols = [] if metadata.get("defer_imputation") else cast_numbers(df, numeric_columns(df))
+        for col in cast_cols:
+            history.append({
+                "column_name": col,
+                "old_value": "text",
+                "new_value": str(df[col].dtype),
+                "reason": "Every value is a number; stored as numbers (currency symbols and thousands separators removed)"
+            })
+        if cast_cols:
+            logs.append(f"Stored {plural(len(cast_cols), 'text column')} as numbers: {', '.join(cast_cols[:8])}.")
 
         # 3. Deduplicate
         if file_size > 10 * 1024 * 1024 and file_path.lower().endswith(('.csv', '.tsv')):
@@ -162,62 +263,9 @@ class TransformationAgent:
             except Exception as ex:
                 logger.warning(f"Could not standardize dates in '{col}': {ex}")
 
-        # 5. Fill missing values (business-specific logic)
-        for col in df.columns:
-            null_count = int(df[col].isnull().sum())
-            if null_count > 0:
-                if col == "quantity":
-                    df["quantity"] = df["quantity"].fillna(1)
-                    # Convert to numeric
-                    df["quantity"] = pd.to_numeric(df["quantity"], errors='coerce').fillna(1).astype(int)
-                    history.append({
-                        "column_name": col,
-                        "old_value": "Nulls present",
-                        "new_value": "1",
-                        "reason": f"Imputed {null_count} missing quantities to default value of 1"
-                    })
-                elif col == "unit_price":
-                    df["unit_price"] = pd.to_numeric(df["unit_price"], errors='coerce')
-                    median_val = float(df["unit_price"].median()) if not df["unit_price"].isnull().all() else 10.0
-                    df["unit_price"] = df["unit_price"].fillna(median_val)
-                    history.append({
-                        "column_name": col,
-                        "old_value": "Nulls present",
-                        "new_value": str(median_val),
-                        "reason": f"Imputed {null_count} missing unit prices to median of {median_val}"
-                    })
-                elif col == "total_price" and "unit_price" in df.columns and "quantity" in df.columns:
-                    # Recalculate from unit_price * quantity where both are known
-                    unit_price = pd.to_numeric(df["unit_price"], errors='coerce')
-                    quantity = pd.to_numeric(df["quantity"], errors='coerce')
-                    df["total_price"] = pd.to_numeric(df["total_price"], errors='coerce').fillna(quantity * unit_price)
-                    history.append({
-                        "column_name": col,
-                        "old_value": "Nulls present",
-                        "new_value": "quantity * unit_price",
-                        "reason": f"Recalculated {null_count} missing total prices using product of quantity and unit price"
-                    })
-                elif col == "customer_name" or col == "customer_id" or col == "order_id":
-                    # For PK/FK fields, we can't easily guess, we tag as Unknown or leave null for validation rejects
-                    pass
-                else:
-                    # Generic fill
-                    if pd.api.types.is_numeric_dtype(df[col]):
-                        fill_val = 0
-                        df[col] = df[col].fillna(fill_val)
-                    else:
-                        fill_val = "Unknown"
-                        df[col] = df[col].fillna(fill_val)
-                    history.append({
-                        "column_name": col,
-                        "old_value": "Nulls present",
-                        "new_value": str(fill_val),
-                        "reason": f"Filled {null_count} null elements with default '{fill_val}'"
-                    })
-                logs.append(f"Handled {null_count} missing values in column '{col}'.")
-
-        # 5b. Apply custom user-defined transformation rules if specified in metadata
+        # 5. User-defined rules first: a person's explicit choice for a column wins over the automatic one
         custom_rules = metadata.get("custom_rules", [])
+        ruled = set()
         if custom_rules and isinstance(custom_rules, list):
             for rule in custom_rules:
                 target_col = rule.get("column")
@@ -226,6 +274,7 @@ class TransformationAgent:
                 if target_col in df.columns:
                     if action == "drop_column":
                         df = df.drop(columns=[target_col])
+                        ruled.add(target_col)
                         history.append({
                             "column_name": target_col,
                             "old_value": "present",
@@ -233,16 +282,32 @@ class TransformationAgent:
                             "reason": "Applied custom rule: drop column"
                         })
                     elif action == "fillna":
+                        n = int(df[target_col].isnull().sum())
                         df[target_col] = df[target_col].fillna(val)
+                        ruled.add(target_col)
                         history.append({
                             "column_name": target_col,
                             "old_value": "nulls",
                             "new_value": str(val),
-                            "reason": f"Applied custom rule: fillna with {val}"
+                            "reason": f"Applied custom rule: filled {n} missing values with {val}",
+                            "strategy": "custom",
+                            "filled": n,
                         })
             logs.append(f"Applied {plural(len(custom_rules), 'custom transformation rule')}.")
 
-        # 6. Save clean dataset
+        # 6. Missing values: each column handled by what a blank means in it (see backend/utils/null_policy.py).
+        #    With the ML repair model on (next pipeline step), exact fills (no discount = 0) and formulas are still
+        #    applied here, estimates are left for the model, and blanks that must stay empty are kept from it
+        null_plan = null_policy.plan_nulls(df, skip=tuple(ruled))
+        if metadata.get("defer_imputation"):
+            null_plan = {col: null_policy.for_model(d) for col, d in null_plan.items()}
+        filled = apply_null_plan(df, null_plan)
+        steps, null_logs = null_history(null_plan, filled)
+        history.extend(steps)
+        logs.extend(null_logs)
+        meaningful = tuple(c for c, d in null_plan.items() if d.get("meaningful"))
+
+        # 7. Save clean dataset
         base_name = os.path.basename(file_path)
         if not os.path.isabs(output_dir):
             PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -262,13 +327,9 @@ class TransformationAgent:
                 for chunk in pd.read_csv(file_path, encoding=file_info.get("encoding", "utf-8"), sep=delimiter, chunksize=chunk_size, on_bad_lines='skip'):
                     # 1. Clean columns
                     chunk.columns = new_cols
-                    # 2. Trim whitespaces
-                    for col in chunk.columns:
-                        if chunk[col].dtype == object:
-                            try:
-                                chunk[col] = chunk[col].astype(str).str.strip().replace({"nan": None, "None": None, "": None})
-                            except Exception:
-                                pass
+                    # 2. Trim whitespaces and null placeholders, numbers stored as numbers
+                    blank_placeholders(chunk)
+                    cast_numbers(chunk, cast_cols)
                     # 3. Standardize dates (same safety rules as the in-memory path)
                     for col in chunk.columns:
                         if not is_date_column_name(col) or pd.api.types.is_numeric_dtype(chunk[col]):
@@ -280,25 +341,14 @@ class TransformationAgent:
                                 chunk[col] = parsed.dt.strftime('%Y-%m-%d %H:%M:%S').where(parsed.notna(), chunk[col])
                         except Exception:
                             pass
-                    # 4. Fill missing values
-                    for col in chunk.columns:
-                        null_count = int(chunk[col].isnull().sum())
-                        if null_count > 0:
-                            if col == "quantity":
-                                chunk[col] = pd.to_numeric(chunk[col], errors='coerce').fillna(1).astype(int)
-                            elif col == "unit_price":
-                                chunk[col] = pd.to_numeric(chunk[col], errors='coerce').fillna(10.0)
-                            elif col == "total_price" and "unit_price" in chunk.columns and "quantity" in chunk.columns:
-                                calculated_total = pd.to_numeric(chunk["quantity"], errors='coerce') * pd.to_numeric(chunk["unit_price"], errors='coerce')
-                                chunk[col] = pd.to_numeric(chunk[col], errors='coerce').fillna(calculated_total)
-                            elif col in ("customer_name", "customer_id", "order_id"):
-                                pass
-                            else:
-                                if pd.api.types.is_numeric_dtype(chunk[col]):
-                                    chunk[col] = chunk[col].fillna(0)
-                                else:
-                                    chunk[col] = chunk[col].fillna("Unknown")
-                                    
+                    # 4. Custom rules, then the missing-value plan decided on the sample (same values in every chunk)
+                    for rule in custom_rules if isinstance(custom_rules, list) else []:
+                        if rule.get("column") in chunk.columns:
+                            if rule.get("action") == "drop_column":
+                                chunk = chunk.drop(columns=[rule["column"]])
+                            elif rule.get("action") == "fillna":
+                                chunk[rule["column"]] = chunk[rule["column"]].fillna(rule.get("value"))
+                    apply_null_plan(chunk, null_plan)
                     chunk.to_csv(out_f, sep=delimiter, index=False, header=first_chunk)
                     first_chunk = False
         else:
@@ -313,15 +363,23 @@ class TransformationAgent:
                 df.to_xml(clean_file_path, index=False, parser="etree")
             elif ext == ".ipynb":
                 df.to_json(clean_file_path, orient='records', indent=2)
+            elif ext in (".parquet", ".pq"):
+                from backend.utils.file_utils import write_parquet
+                write_parquet(df, clean_file_path)
             else:
                 df.to_csv(clean_file_path, index=False)
 
-        # Recalculate post-cleaning quality score
-        quality_after = measure_quality(df)
+        # Recalculate post-cleaning quality score (blanks that mean something are not counted as missing)
+        quality_after = measure_quality(df, meaningful)
 
         # The run's results come from the measured steps above; nothing reads a model's narration of
         # them, so no model is asked (it was the slowest part of this stage)
-        summary_text = "Cleaned and standardized columns. Dropped duplicates and computed missing elements."
+        n_filled = sum(filled.values())
+        n_model = sum(d["missing"] for d in null_plan.values() if d["strategy"] == "model")
+        n_kept = sum(d["missing"] for d in null_plan.values()) - n_filled - n_model
+        summary_text = (f"Cleaned and standardized columns. Dropped duplicates. Missing values were handled per column: "
+                        f"{plural(n_filled, 'blank')} filled by what they mean, {plural(max(n_kept, 0), 'blank')} kept empty on purpose"
+                        + (f", {plural(n_model, 'blank')} left for the ML repair model." if n_model else "."))
 
         execution_time = time.time() - start_time
         logger.info(f"Transformation complete. Clean file stored at {clean_file_path}")
@@ -335,5 +393,8 @@ class TransformationAgent:
             "quality_after": quality_after,
             "summary": summary_text,
             "logs": logs,
+            "null_handling": {col: null_policy.public(d) | {"filled": filled.get(col, 0)} for col, d in null_plan.items()},
+            # Blanks the ML repair model must not fill (readings, open events, keys): they mean something empty
+            "keep_missing": null_policy.keep_columns(null_plan),
             "execution_time": execution_time
         }

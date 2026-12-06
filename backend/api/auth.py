@@ -348,6 +348,12 @@ def revoke_api_key(key_id: int, email: str = Depends(require_session_email), db:
         raise HTTPException(status_code=404, detail="API key not found.")
     key.revoked = True
     db.commit()
+    # the request middleware caches key lookups; this process forgets the key at once
+    import sys
+    main_module = sys.modules.get("backend.main")
+    if main_module is not None and hasattr(main_module, "_api_key_cache"):
+        with main_module._api_key_lock:
+            main_module._api_key_cache.pop(key.key_hash, None)
     return {"status": "Success", "message": f"API key '{key.name}' revoked"}
 
 

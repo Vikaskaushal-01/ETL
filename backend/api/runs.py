@@ -33,13 +33,14 @@ COMPARE_METRICS = [
     ("columns", "Columns", None),
     ("rows_loaded", "Rows loaded", True),
     ("rows_rejected", "Rows rejected", False),
+    ("rows_repaired", "Rows repaired by the ML model", None),
     ("quality_before", "Quality before (%)", True),
     ("quality_after", "Quality after (%)", True),
     ("execution_time", "Runtime (s)", False),
 ]
 EXPORT_COLUMNS = [
     "batch_id", "filename", "source", "status", "uploaded_at", "started_at", "ended_at", "execution_time",
-    "rows", "columns", "rows_loaded", "rows_rejected", "quality_before", "quality_after", "format_selected",
+    "rows", "columns", "rows_loaded", "rows_rejected", "rows_repaired", "cells_repaired", "quality_before", "quality_after", "format_selected",
 ]
 PROFILE_SAMPLE_ROWS = 5000
 REJECTED_SAMPLE_ROWS = 200
@@ -136,11 +137,33 @@ def run_details(batch_id: str, db: Session = Depends(get_db), x_user_email: Opti
             "reasons": _rejection_reasons(rejected),
             "sample": rejected[:REJECTED_SAMPLE_ROWS],
         },
+        "repairs": _repair_overview(db, batch_id, state),
+        "cdc": validation.get("cdc"),
         "root_causes": report.get("root_cause_report") or [],
         "insights": report.get("business_insights") or [],
         "recommendations": report.get("recommendations") or [],
         "observations": _observations(batch_id),
     }
+
+
+def _repair_overview(db: Session, batch_id: str, state: dict) -> dict:
+    """The ML repair step of a run: its summary plus how many repairs are still active, undone or need review."""
+    from backend.database.models import RepairLog
+    summary = state.get("ml_repair") or {}
+    counts = {"total": 0, "active": 0, "undone": 0, "needs_review": 0}
+    try:
+        # counted in the database: a large run has one repair_log row per changed cell
+        from sqlalchemy import func
+        grouped = (db.query(RepairLog.undone, RepairLog.needs_review, func.count())
+                   .filter(RepairLog.batch_id == batch_id)
+                   .group_by(RepairLog.undone, RepairLog.needs_review).all())
+        for undone, review, n in grouped:
+            counts["total"] += n
+            counts["undone" if undone else "active"] += n
+            counts["needs_review"] += n if (bool(review) and not undone) else 0
+    except Exception as e:
+        logger.warning(f"Could not count the repairs of {batch_id}: {e}")
+    return {"summary": {k: v for k, v in summary.items() if k != "owner"}, "counts": counts}
 
 
 # Review Agent findings about what arrived, shown with the run whatever their severity

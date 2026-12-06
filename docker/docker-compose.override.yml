@@ -9,6 +9,7 @@ services:
       - ../backend:/app/backend
       - ../agents:/app/agents
       - ../agents_graph:/app/agents_graph
+      - ../ml:/app/ml
       - ../frontend:/app/frontend
       - ../dashboards:/app/dashboards
       - ../snaplogic:/app/snaplogic
@@ -20,4 +21,4 @@ services:
       - >-
         exec uvicorn backend.main:app --host 0.0.0.0 --port $${PORT} --proxy-headers
         --forwarded-allow-ips='*' --reload
-        --reload-dir backend --reload-dir agents --reload-dir agents_graph
+        --reload-dir backend --reload-dir agents --reload-dir agents_graph --reload-dir ml

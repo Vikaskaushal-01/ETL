@@ -20,7 +20,7 @@ import numpy as np
 import pandas as pd
 
 from agents.transformation_agent.transformation_agent import is_date_column_name, parse_dates, standardize_column_name
-from backend.utils import pii
+from backend.utils import null_policy, pii
 from backend.utils.data_editor import describe_filter, reason_filter
 from backend.utils.file_utils import read_dataset
 from backend.utils.text import plural, verb
@@ -56,7 +56,7 @@ SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2}
 # Only these send a run to Human Review; medium problems are written to the process log as notes
 REVIEW_SEVERITIES = ("critical", "high")
 # Within a severity, problems that affect the whole run or bias the data come first
-CATEGORY_ORDER = ["Pipeline failure", "File", "Schema drift", "Volume", "Validation", "Sensitive data", "Bias risk",
+CATEGORY_ORDER = ["Pipeline failure", "File", "Schema drift", "Volume", "Validation", "ML repair", "Sensitive data", "Bias risk",
                   "Missing values", "Data types", "Outliers", "Duplicates"]
 # A column whose filled values are at least this share numbers holds numbers
 NUMBER_COLUMN_SHARE = 0.95
@@ -67,7 +67,7 @@ VOLUME_MIN_PREVIOUS_ROWS = 20
 VOLUME_DROP_HIGH = 0.5
 VOLUME_DROP_MEDIUM = 0.75
 VOLUME_GROWTH = 3.0
-NULL_TOKENS = {"", "nan", "none", "null", "n/a", "na", "-"}
+NULL_TOKENS = null_policy.NULL_TOKENS
 POSITIVE_NAME_TOKENS = ("price", "amount", "quantity", "qty", "total", "cost", "revenue", "age")
 
 # Known failure messages and what they mean for the person fixing the file
@@ -104,21 +104,82 @@ def _issue(code, severity, category, title, problem, impact, action, column=None
     }
 
 
-def _fix(label: str, op: dict, needs: Optional[str] = None) -> dict:
-    """A suggested edit; `needs` names a value the reviewer has to type first (e.g. "replace")."""
-    return {"label": label, "op": op, "needs": needs}
+def _fix(label: str, op: dict, needs: Optional[str] = None, recommended: bool = False) -> dict:
+    """
+    A suggested edit; `needs` names a value the reviewer has to type first (e.g. "replace"). `recommended`
+    marks the fix the missing-value policy would choose for this column.
+    """
+    return {"label": label, "op": op, "needs": needs, "recommended": recommended}
 
 
-def _fill_fixes(col: str, numeric: bool) -> list:
+def _fill(col: str, strategy: str, **extra) -> dict:
+    return {"op": "fill_missing", "column": col, "strategy": strategy, **extra}
+
+
+def _order_and_entity(raw: pd.DataFrame, plan: dict, col: str) -> tuple:
+    """A date column to put readings in order, and a repeating id (patient, sensor, store) to keep series apart."""
+    roles = {c: (plan.get(c) or {}).get("role") or null_policy.column_role(raw, c) for c in raw.columns[:null_policy.MAX_COLUMNS]}
+    dates = [c for c, r in roles.items() if r in ("date", "event_date") and c != col and raw[c].notna().mean() > 0.9]
+    order = next((c for c in dates if "event" not in roles[c]), dates[0] if dates else None)
+    entity = next((c for c, r in roles.items() if r == "identifier" and 1 < raw[c].nunique() < 0.5 * len(raw)), None)
+    return order, entity
+
+
+def _fill_fixes(raw: pd.DataFrame, col: str, decision: dict, plan: dict) -> list:
+    """The policy's own choice first (marked recommended), then the reasonable alternatives."""
+    role, strategy, value, group = decision["role"], decision["strategy"], decision.get("value"), decision.get("group_by")
+    numeric = role in ("zero_default", "count", "quantity", "amount", "number", "measurement")
+    fixes, used = [], set()
+
+    def add(label, op, recommended=False, needs=None):
+        key = (op.get("strategy"), str(op.get("value")), op.get("group_by"))
+        if key not in used:
+            used.add(key)
+            fixes.append(_fix(label, op, needs=needs, recommended=recommended))
+
+    if decision.get("formula"):
+        f = decision["formula"]
+        add(f"Compute empty '{col}' as {null_policy.formula_text(f)}", _fill(col, "derived", formula=f), recommended=True)
+    if strategy == "group_median":
+        add(f"Fill empty '{col}' with the median of each '{group}'", _fill(col, "group_median", group_by=group), recommended=True)
+    elif strategy == "group_mode":
+        add(f"Fill empty '{col}' with the most common value of each '{group}'", _fill(col, "group_mode", group_by=group), recommended=True)
+    elif strategy == "median":
+        add(f"Fill empty '{col}' with the median ({value})", _fill(col, "median"), recommended=True)
+    elif strategy == "value":
+        add(f"Fill empty '{col}' with '{value}'", _fill(col, "value", value=str(value)), recommended=True)
+
     if numeric:
-        fixes = [_fix(f"Fill empty '{col}' with the median", {"op": "fill_missing", "column": col, "strategy": "median"}),
-                 _fix("Fill with the average", {"op": "fill_missing", "column": col, "strategy": "mean"})]
+        if role == "measurement":
+            order, entity = _order_and_entity(raw, plan, col)
+            if order:
+                add(f"Estimate each gap from the readings before and after it (by '{order}'"
+                    + (f", per '{entity}'" if entity else "") + ")",
+                    _fill(col, "interpolate", order_by=order, group_by=entity))
+        add(f"Fill empty '{col}' with the median", _fill(col, "median"))
+        add("Fill with the average", _fill(col, "mean"))
+        if role != "measurement":
+            add(f"Fill with 0 (a blank means none)", _fill(col, "value", value="0"))
+    elif role in ("category", "text", "flag"):
+        add(f"Fill empty '{col}' with the most common value", _fill(col, "mode"))
+        if role == "category":
+            add(f"Fill with '{null_policy.UNKNOWN}'", _fill(col, "value", value=null_policy.UNKNOWN))
+    add("Fill with a value I choose", _fill(col, "value", value=None), needs="value")
+    fixes.append(_fix(f"Delete the rows without '{col}'", {"op": "delete_matching", "filter": {"kind": "missing", "column": col}}))
+    fixes.append(_fix(f"Remove column '{col}'", {"op": "drop_column", "column": col}))
+    return fixes
+
+
+def _recommendation(decision: dict) -> dict:
+    """What the policy recommends for a column's blanks and why, shown next to the fixes."""
+    strategy, formula = decision["strategy"], decision.get("formula")
+    if strategy == "keep":
+        summary = (f"Compute the blanks as {null_policy.formula_text(formula)}, leave the rest empty" if formula
+                   else "Leave the blanks empty")
     else:
-        fixes = [_fix(f"Fill empty '{col}' with the most common value", {"op": "fill_missing", "column": col, "strategy": "mode"})]
-    return fixes + [
-        _fix("Fill with a value I choose", {"op": "fill_missing", "column": col, "strategy": "value", "value": None}, needs="value"),
-        _fix(f"Remove column '{col}'", {"op": "drop_column", "column": col}),
-    ]
+        summary = f"{'Compute' if formula else 'Fill'} the blanks {'as' if formula else 'with'} {null_policy.describe_fill(decision)}"
+    return {"role": decision["role"], "role_label": null_policy.ROLE_LABELS.get(decision["role"], decision["role"]),
+            "strategy": strategy, "summary": summary, "reason": decision["reason"]}
 
 
 def _pct(share: float) -> str:
@@ -159,10 +220,17 @@ def _read(path: Optional[str]) -> Optional[pd.DataFrame]:
 
 
 def _fill_applied(history: list, col: str) -> Optional[dict]:
-    """The imputation step the Transformation Agent recorded for a column, if any."""
-    for step in history or []:
-        if step.get("column_name") == col and str(step.get("old_value", "")).lower().startswith("null"):
+    """
+    How a column's blanks were filled, if they were: the imputation step the Transformation Agent recorded,
+    or, when the blanks were left for the ML repair model, a step saying the model predicted them.
+    """
+    steps = [s for s in history or [] if s.get("column_name") == col]
+    for step in steps:
+        if step.get("strategy") not in ("keep", "model") and str(step.get("old_value", "")).lower().startswith("null"):
             return step
+    if any(s.get("strategy") == "model" for s in steps):
+        return {"new_value": "the ML repair model's predictions", "strategy": "model",
+                "reason": "predicted by the ML repair model from the other columns of each row"}
     return None
 
 
@@ -173,7 +241,7 @@ class ReviewAgent:
 
     def run(self, raw_path: Optional[str], clean_path: Optional[str] = None, transformation_history: list = None,
             validation_results: dict = None, pipeline_status: Optional[str] = None, error: Optional[str] = None,
-            failed_stage: Optional[str] = None, previous: Optional[dict] = None) -> dict:
+            failed_stage: Optional[str] = None, previous: Optional[dict] = None, ml_repair: Optional[dict] = None) -> dict:
         """
         previous is the profile of the last upload of the same file ({"schema", "rows", "uploaded_at"});
         the result's "profile" is this file's, for the next upload to be compared with.
@@ -202,6 +270,12 @@ class ReviewAgent:
                 clean.columns = [standardize_column_name(c) for c in clean.columns]
             history = transformation_history or []
             columns = list(raw.columns)[:MAX_COLUMNS_CHECKED]
+            try:
+                # What each column's blanks mean, decided the same way the Transformation Agent decides it
+                self._plan = null_policy.plan_nulls(raw)
+            except Exception as e:
+                logger.warning(f"Missing-value policy failed: {e}")
+                self._plan = {}
             for col in columns:
                 for check in (self._missing_values, self._mixed_types, self._dates, self._outliers):
                     try:
@@ -226,6 +300,9 @@ class ReviewAgent:
             profile = {"schema": column_kinds(raw), "rows": int(len(raw_df))}
 
         issues.extend(self._validation(validation_results or {}, pipeline_status, raw_df))
+        low = self._low_confidence_repairs(ml_repair)
+        if low:
+            issues.append(low)
         issues.sort(key=lambda i: (SEVERITY_ORDER.get(i["severity"], 9), CATEGORY_ORDER.index(i["category"])))
         required = any(i["severity"] in REVIEW_SEVERITIES for i in issues)
         return {
@@ -236,6 +313,27 @@ class ReviewAgent:
             "profile": profile,
             "execution_time": time.time() - start,
         }
+
+    @staticmethod
+    def _low_confidence_repairs(ml_repair: Optional[dict]) -> Optional[dict]:
+        """Repairs the trained model was not sure about: stored, but a person confirms the suggested fix."""
+        if not ml_repair or not ml_repair.get("low_confidence"):
+            return None
+        n = ml_repair["low_confidence"]
+        rows = ml_repair.get("low_confidence_rows") or n
+        threshold = ml_repair.get("min_confidence", 0.7)
+        samples = ml_repair.get("suggestions") or []
+        shown = "; ".join(f"row {s['row']} {s['column']}: {s.get('original') if s.get('original') is not None else 'empty'} -> "
+                          f"{s.get('repaired')} ({s['confidence']:.0%})" for s in samples[:5])
+        return _issue(
+            "ml_low_confidence", "high", "ML repair",
+            f"{plural(n, 'repaired value')} in {plural(rows, 'row')} {verb(n, 'needs', 'need')} a human check",
+            f"The ML repair model (v{ml_repair.get('model_version')}) repaired these values with less than {threshold:.0%} confidence. "
+            f"The rows were stored with the suggested fix. {('Suggested fixes: ' + shown + '.') if shown else ''}",
+            "If a suggestion is wrong, the stored row holds a wrong value instead of the original one.",
+            "Open the run's Repairs tab, check the suggested fixes and undo any that are wrong.",
+            evidence={"suggestions": samples, "model_version": ml_repair.get("model_version")},
+        )
 
     # ---------- run-level problems ----------
 
@@ -302,45 +400,102 @@ class ReviewAgent:
         if not nulls:
             return None
         share = nulls / len(raw)
+        plan = getattr(self, "_plan", None) or {}
+        decision = plan.get(col) or null_policy.decide(raw, col)
+        role = decision["role"]
         step = _fill_applied(history, col)
         fill = step.get("new_value") if step else None
-        evidence = {"missing": nulls, "rows": len(raw), "missing_share": round(share, 4), "filled_with": fill}
+        evidence = {"missing": nulls, "rows": len(raw), "missing_share": round(share, 4), "filled_with": fill,
+                    "role": role, "policy": decision["strategy"]}
         rows = {"kind": "missing", "column": col}
+        recommendation = _recommendation(decision)
+        fixes = _fill_fixes(raw, col, decision, plan)
+
+        def issue(*args, **kwargs):
+            found = _issue(*args, **kwargs)
+            found["recommendation"] = recommendation
+            return found
 
         if share >= 0.999:
-            return _issue(
+            return issue(
                 "column_empty", "high", "Missing values",
                 f"Column '{col}' is completely empty",
                 f"All {len(raw):,} values of '{col}' are missing."
                 + (f" The agent filled every one with '{fill}', so the column now holds no real information." if fill is not None else ""),
                 "Any analysis that uses this column is working with made-up values; the column looks valid but is not.",
                 f"Find out why the source does not send '{col}'. Drop the column, or get the values and re-run.",
-                column=col, evidence=evidence, fixes=[_fix(f"Remove column '{col}'", {"op": "drop_column", "column": col})],
+                column=col, evidence=evidence, fixes=[_fix(f"Remove column '{col}'", {"op": "drop_column", "column": col}, recommended=True)],
             )
 
+        # Blanks that carry meaning (not delivered yet, no comment written) are correct as they are
+        if decision.get("meaningful") and fill is None:
+            return None
+
+        # Values recomputed exactly from their formula (total = quantity * unit price) are not estimates
+        formula = decision.get("formula")
+        derived = 0
+        if formula:
+            derived = int((raw[col].isna() & null_policy.evaluate_formula(raw, formula).notna()).sum())
+            if derived >= nulls:
+                return None
+        estimated = nulls - derived
+        derived_note = f" {derived:,} of them were computed exactly as {null_policy.formula_text(formula)}." if derived else ""
+
         if fill is None:
-            # Keys and names are never guessed; leaving them empty usually makes the row fail validation
             if share < MISSING_MEDIUM:
                 return None
-            return _issue(
-                "missing_unfilled", "high" if share >= MISSING_HIGH else "medium", "Missing values",
-                f"{nulls:,} rows ({_pct(share)}) have no '{col}'",
-                f"'{col}' looks like an identifier or name, so the agent cannot invent a value and left it empty.",
-                "Rows without it cannot be matched to other tables and may have been rejected; joins and per-entity counts will miss them.",
-                f"Supply the missing '{col}' values in the source, or confirm those rows should be dropped, then re-run.",
-                column=col, evidence=evidence, rows=rows,
-                fixes=[_fix(f"Delete the rows without '{col}'", {"op": "delete_matching", "filter": rows})],
+            severity = "high" if share >= MISSING_HIGH else "medium"
+            if role in ("identifier", "name"):
+                # Keys and names are never guessed; leaving them empty usually makes the row fail validation
+                return issue(
+                    "missing_unfilled", severity, "Missing values",
+                    f"{nulls:,} rows ({_pct(share)}) have no '{col}'",
+                    f"{decision['reason']}",
+                    "Rows without it cannot be matched to other tables and may have been rejected; joins and per-entity counts will miss them.",
+                    f"Supply the missing '{col}' values in the source, or confirm those rows should be dropped, then re-run.",
+                    column=col, evidence=evidence, rows=rows,
+                    fixes=[_fix(f"Delete the rows without '{col}'", {"op": "delete_matching", "filter": rows}, recommended=True)]
+                    + [f for f in fixes if f["op"].get("strategy") == "value" and f["needs"]],
+                )
+            return issue(
+                "missing_kept", severity, "Missing values",
+                f"{_pct(share)} of '{col}' is missing and was left empty",
+                f"{nulls:,} of {len(raw):,} values are missing. {decision['reason']}",
+                f"Averages, totals and charts of '{col}' use only the {len(raw) - nulls:,} rows that have a value. If the rows "
+                "without one differ from the rest (another site, device, group or period), those results are biased, and "
+                f"analyses that need '{col}' on every row drop these rows.",
+                f"Recover the values from the source if you can. If an estimate is acceptable for how '{col}' is used, apply "
+                "one of the fixes below; otherwise leaving them empty is the safe choice.",
+                column=col, evidence=evidence, rows=rows, fixes=fixes,
+            )
+
+        # Blanks that mean "none" (no discount, never ticked) are filled with their true value by design;
+        # only worth a note when the column also records real zeros, so a blank could mean "unknown" too
+        if decision["strategy"] == "value" and role in ("zero_default", "count", "flag"):
+            observed = pd.to_numeric(raw[col], errors="coerce")
+            if role == "flag" or share < MISSING_MEDIUM or not (observed == 0).any():
+                return None
+            return issue(
+                "missing_zero_ambiguous", "medium", "Missing values",
+                f"{_pct(share)} of '{col}' was blank and set to 0",
+                f"{nulls:,} of {len(raw):,} values were blank. {decision['reason']} But the column also records real "
+                f"zeros ({int((observed == 0).sum()):,} rows), so some blanks may be unknown rather than none.",
+                f"If those blanks were really unknown, totals of '{col}' are understated and its average is pulled toward 0.",
+                f"Check with the data owner what a blank '{col}' means in the source.",
+                column=col, evidence=evidence, rows=rows, fixes=fixes,
             )
 
         effects, distorted = [], False
         observed = pd.to_numeric(raw[col], errors="coerce").dropna()
         is_numeric = len(observed) >= max(3, 0.8 * (len(raw) - nulls))
+        grouped = decision["strategy"] in ("group_median", "group_mode")
         if is_numeric and clean is not None and col in clean.columns:
             after = pd.to_numeric(clean[col], errors="coerce").dropna()
             mean_b, mean_a = float(observed.mean()), float(after.mean()) if len(after) else float("nan")
             std_b, std_a = float(observed.std()), float(after.std()) if len(after) > 1 else float("nan")
             evidence.update(mean_before=mean_b, mean_after=mean_a, std_before=std_b, std_after=std_a)
-            if mean_b and np.isfinite(mean_a):
+            # A per-group fill is meant to move the average toward the groups that were missing, so only its spread is checked
+            if mean_b and np.isfinite(mean_a) and not grouped:
                 shift = (mean_a - mean_b) / abs(mean_b)
                 if abs(shift) >= MEAN_SHIFT:
                     distorted = True
@@ -352,6 +507,9 @@ class ReviewAgent:
                     effects.append(f"the spread (standard deviation) shrank by {shrink:.0%}, from {_num(std_b)} to {_num(std_a)}")
             impact = ("Every missing value now has the same number, so the column looks more uniform than it really is: "
                       "variance and correlations are understated and rows with real values carry less weight in comparisons.")
+            if grouped:
+                impact = (f"Each blank got the typical value of its '{decision['group_by']}' group, so differences inside a group "
+                          "are understated, but comparisons between groups stay fair.")
             if str(fill) in ("0", "0.0"):
                 impact = ("Filling with 0 makes missing readings look like real zeros: sums, averages and minimums are pulled down "
                           "and a model would learn that zero is common.")
@@ -365,23 +523,28 @@ class ReviewAgent:
                                + (" and its most common value" if top_value == str(fill) else ""))
             impact = (f"'{fill}' becomes a category of its own: group counts and shares are distorted and charts by '{col}' "
                       f"show a large '{fill}' bar instead of the real breakdown.")
+            if grouped:
+                impact = f"Each blank got the most common '{col}' of its '{decision['group_by']}' group; a few rows may be wrong."
         else:
             impact = "The filled values are estimates, not observations; results that use this column are partly invented."
 
-        if share < MISSING_MEDIUM and not distorted:
+        estimated_share = estimated / len(raw)
+        if estimated_share < MISSING_MEDIUM and not distorted:
             return None
-        severity = "high" if share >= MISSING_HIGH or (distorted and share >= MISSING_MEDIUM) else "medium"
-        problem = (f"{nulls:,} of {len(raw):,} values ({_pct(share)}) were missing. The agent filled them with '{fill}' "
-                   f"({step.get('reason', 'default fill')}).")
+        severity = "high" if estimated_share >= MISSING_HIGH or (distorted and estimated_share >= MISSING_MEDIUM) else "medium"
+        how = ("The ML repair model predicted them from the other columns of each row." if step.get("strategy") == "model"
+               else decision["reason"])
+        problem = (f"{nulls:,} of {len(raw):,} values ({_pct(share)}) were missing.{derived_note} "
+                   f"The agent filled {'the rest' if derived else 'them'} with {fill}: {how}")
         if effects:
             problem += " As a result " + "; ".join(effects) + "."
-        return _issue(
+        return issue(
             "missing_imputed", severity, "Missing values",
-            f"{_pct(share)} of '{col}' was missing and filled with '{fill}'",
+            f"{_pct(share)} of '{col}' was missing and filled with {fill}",
             problem, impact,
-            f"Decide how '{col}' should be handled: collect the missing values, fill them per group instead of one value for all, "
-            f"mark them as unknown and exclude them from averages, or drop the column. Then re-run.",
-            column=col, evidence=evidence, rows=rows, fixes=_fill_fixes(col, is_numeric),
+            f"Decide how '{col}' should be handled: collect the missing values, keep the agent's choice, pick another fill "
+            f"below, or drop the column. Then process the file again.",
+            column=col, evidence=evidence, rows=rows, fixes=fixes,
         )
 
     def _missing_not_at_random(self, raw, columns) -> list:

@@ -30,6 +30,7 @@ graph TD
     subgraph LangGraph["🤖 Stateful Multi-Agent Execution Graph"]
         Agent1[1. Data Intake Agent<br><i>Schema & Quality Profiling</i>]
         Agent2[2. Data Transformation Agent<br><i>Cleaning & Imputation</i>]
+        MLR[ML Repair Node<br><i>Trained scikit-learn model, logged & undoable fixes</i>]
         Agent3[3. Storage & Validation Agent<br><i>Constraint Check & SQL Staging</i>]
         Agent4[4. Intelligence & Report Agent<br><i>Executive RCA Generation</i>]
         PBI_Node[5. Power BI Gateway Node<br><i>Star Schema Sync</i>]
@@ -44,7 +45,8 @@ graph TD
     Upload --> Agent1
     Stream --> Agent1
     Agent1 --> Agent2
-    Agent2 --> Agent3
+    Agent2 --> MLR
+    MLR --> Agent3
     Agent3 --> Agent4
     Agent4 --> PBI_Node
 
@@ -52,6 +54,12 @@ graph TD
     Agent4 --> Reports
     PBI_Node --> PBI
 ```
+
+---
+
+### ML Data Repair
+
+The `ml_repair` node sits between transformation and storage. It loads the dataset's trained `DataRepairModel` from `models/<user>/<dataset_type>/` (training it on the file's clean rows on the first run), repairs formats, typos, missing and impossible values, shifted columns and keys, applies data contracts to the repaired data and writes the cleaned file again. Each change is recorded in the `repair_log` table with its original value and confidence, so it can be undone through `POST /api/v1/repairs/{batch_id}/undo`. The Storage Agent repairs a row once more before rejecting it, and rejects only completely empty rows. Low-confidence repairs (< 0.7) send the run to Human Review. The scheduler retrains models in a background thread when enough new clean data arrived or observability detected drift. See [ml_repair_model.md](ml_repair_model.md).
 
 ---
 

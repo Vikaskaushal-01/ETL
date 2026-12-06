@@ -57,6 +57,8 @@ services:
       - ../data:/app/data
       - ../reports:/app/reports
       - ../logs:/app/logs
+      # Trained ML repair models (versions, metadata, training pools) survive container rebuilds
+      - ../models:/app/models
     depends_on:
       db:
         condition: service_healthy

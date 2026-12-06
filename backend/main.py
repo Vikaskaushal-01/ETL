@@ -1,23 +1,28 @@
 import hmac
 import logging
 import os
+import threading
+import time
 from contextlib import asynccontextmanager
 from urllib.parse import parse_qsl, urlencode
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi import Request
+from sqlalchemy import func
 from backend.database.mysql import engine, Base
 from typing import Optional
 from backend.core.security import API_KEY_PREFIX, hash_api_key, verify_token
 from backend import __version__
-from backend.api import health, upload, pipeline, reports, dashboard, chat, auth, powerbi, rag, runs, schedules, review, contracts, observability
-from backend.core import scheduler
+from backend.api import health, upload, pipeline, reports, dashboard, chat, auth, powerbi, rag, runs, schedules, review, contracts, observability, ml, cdc, audit
+from backend.core import scheduler, metrics as prom_metrics, audit as audit_trail
+from backend.core.request_guard import RequestGuardMiddleware
 
 # Set up storage directories and logging format
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-for d in ["logs", "cleaned data", "reports", os.path.join("data", "raw"), os.path.join("data", "processed"), os.path.join("data", "rejected"), os.path.join("data", "archive"), os.path.join("data", "rag_documents")]:
+for d in ["logs", "cleaned data", "reports", "models", os.path.join("data", "raw"), os.path.join("data", "processed"), os.path.join("data", "rejected"), os.path.join("data", "archive"), os.path.join("data", "rag_documents")]:
     os.makedirs(os.path.join(PROJECT_ROOT, d), exist_ok=True)
 
 logs_dir = os.path.join(PROJECT_ROOT, "logs")
@@ -71,6 +76,7 @@ async def lifespan(_app):
     scheduler.start()
     yield
     scheduler.stop()
+    audit_trail.flush()
 
 
 # Initialize FastAPI
@@ -87,18 +93,51 @@ PUBLIC_API_PREFIXES = ("/api/v1/auth/", "/api/v1/health")
 SERVICE_API_KEY = os.getenv("SERVICE_API_KEY", "")
 
 
+# API key -> account lookups are cached briefly and usage counters are written in batches, so automation that
+# calls the API many times a second does not cost a database read and a commit per request. A revoked key stops
+# working within API_KEY_CACHE_SECONDS.
+API_KEY_CACHE_SECONDS = float(os.getenv("API_KEY_CACHE_SECONDS", "30"))
+_api_key_cache = {}  # key hash -> (email, cached_at)
+_api_key_usage = {}  # key hash -> requests not yet written
+_api_key_lock = threading.Lock()
+
+
+def _flush_api_key_usage(db, now) -> None:
+    from backend.database.models import ApiKey
+    with _api_key_lock:
+        pending = dict(_api_key_usage)
+        _api_key_usage.clear()
+    for key_hash, n in pending.items():
+        db.query(ApiKey).filter(ApiKey.key_hash == key_hash).update(
+            {ApiKey.request_count: func.coalesce(ApiKey.request_count, 0) + n, ApiKey.last_used_at: now},
+            synchronize_session=False)
+
+
 def _email_for_api_key(secret: str) -> Optional[str]:
     """Resolves a per-user API key (created in Settings > API Keys) and records its usage."""
     from datetime import datetime
     from backend.database.mysql import SessionLocal
     from backend.database.models import ApiKey
+    key_hash = hash_api_key(secret)
+    now = time.monotonic()
+    with _api_key_lock:
+        hit = _api_key_cache.get(key_hash)
+        if hit and now - hit[1] < API_KEY_CACHE_SECONDS:
+            _api_key_usage[key_hash] = _api_key_usage.get(key_hash, 0) + 1
+            return hit[0]
     db = SessionLocal()
     try:
-        key = db.query(ApiKey).filter(ApiKey.key_hash == hash_api_key(secret), ApiKey.revoked == False).first()  # noqa: E712
-        if not key:
-            return None
-        key.last_used_at = datetime.utcnow()
-        key.request_count = (key.request_count or 0) + 1
+        key = db.query(ApiKey).filter(ApiKey.key_hash == key_hash, ApiKey.revoked == False).first()  # noqa: E712
+        with _api_key_lock:
+            if not key:
+                _api_key_cache.pop(key_hash, None)
+                _api_key_usage.pop(key_hash, None)
+                return None
+            _api_key_cache[key_hash] = (key.user_email, now)
+            _api_key_usage[key_hash] = _api_key_usage.get(key_hash, 0) + 1
+            if len(_api_key_cache) > 10000:
+                _api_key_cache.clear()
+        _flush_api_key_usage(db, datetime.utcnow())
         db.commit()
         return key.user_email
     finally:
@@ -136,10 +175,13 @@ class AuthIdentityMiddleware:
             token = next((v for k, v in query if k == "token"), None)
 
         email = verify_token(token)
+        auth_method = "session"
         if not email and headers.get("x-api-key", "").startswith(API_KEY_PREFIX):
             email = _email_for_api_key(headers["x-api-key"])
+            auth_method = "api_key"
         if not email and SERVICE_API_KEY and hmac.compare_digest(headers.get("x-api-key", ""), SERVICE_API_KEY):
             email = headers.get("x-user-email") or None
+            auth_method = "service"
             if email is None:
                 await self.app(scope, receive, send)
                 return
@@ -150,13 +192,16 @@ class AuthIdentityMiddleware:
             return
 
         scope = dict(scope)
-        scope["headers"] = [(k, v) for k, v in scope.get("headers", []) if k.lower() not in (b"x-user-email",)]
+        scope["headers"] = [(k, v) for k, v in scope.get("headers", []) if k.lower() not in (b"x-user-email", b"x-auth-method")]
         scope["headers"].append((b"x-user-email", email.encode("latin1")))
+        scope["headers"].append((b"x-auth-method", auth_method.encode("latin1")))
         query = [(k, v) for k, v in query if k not in ("email", "token")] + [("email", email)]
         scope["query_string"] = urlencode(query).encode("latin1")
         await self.app(scope, receive, send)
 
 
+# Inside authentication: rate limiting, Prometheus request metrics and the audit trail see the verified account
+app.add_middleware(RequestGuardMiddleware)
 app.add_middleware(AuthIdentityMiddleware)
 # Compress JSON, logs and the large JS/CSS bundles
 app.add_middleware(GZipMiddleware, minimum_size=1024)
@@ -181,6 +226,20 @@ app.include_router(review.router, prefix="/api/v1")
 app.include_router(schedules.router, prefix="/api/v1")
 app.include_router(contracts.router, prefix="/api/v1")
 app.include_router(observability.router, prefix="/api/v1")
+app.include_router(ml.router, prefix="/api/v1")
+app.include_router(cdc.router, prefix="/api/v1")
+app.include_router(audit.router, prefix="/api/v1")
+
+
+@app.get("/metrics", include_in_schema=False)
+def prometheus_metrics(request: Request):
+    """Prometheus scrape endpoint; requires Authorization: Bearer $METRICS_TOKEN when that is set."""
+    token = os.getenv("METRICS_TOKEN", "")
+    if token:
+        sent = request.headers.get("authorization", "")
+        if not hmac.compare_digest(sent, f"Bearer {token}"):
+            return PlainTextResponse("Unauthorized", status_code=401)
+    return PlainTextResponse(prom_metrics.render(), media_type="text/plain; version=0.0.4; charset=utf-8")
 app.include_router(reports.router, prefix="/api/v1")
 app.include_router(dashboard.router, prefix="/api/v1")
 app.include_router(chat.router, prefix="/api/v1")

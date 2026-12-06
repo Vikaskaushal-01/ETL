@@ -12,7 +12,7 @@ from typing import Optional
 import pandas as pd
 
 from agents.transformation_agent.transformation_agent import parse_dates, standardize_column_name
-from backend.utils import pii
+from backend.utils import null_policy, pii
 from backend.utils.file_utils import detect_file_info, read_dataset
 from backend.utils.text import plural
 
@@ -21,8 +21,8 @@ EXCEL_TYPES = {"xlsx", "xlsm"}
 JSON_TYPES = {"json"}
 EDITABLE_TYPES = DELIMITED_TYPES | EXCEL_TYPES | JSON_TYPES
 MAX_EDIT_ROWS = int(os.getenv("MAX_EDIT_ROWS", "200000"))
-NULL_TOKENS = {"", "nan", "none", "null", "n/a", "na", "-"}
-FILL_STRATEGIES = {"value", "mean", "median", "mode", "group_median", "group_mode"}
+NULL_TOKENS = null_policy.NULL_TOKENS
+FILL_STRATEGIES = {"value", "mean", "median", "mode", "group_median", "group_mode", "derived", "interpolate"}
 
 
 class EditError(ValueError):
@@ -171,8 +171,25 @@ def column_stats(df: pd.DataFrame) -> list:
 
 # ---------- applying edits ----------
 
-def _fill_value(df: pd.DataFrame, col: str, strategy: str, missing: pd.Series, value=None, group_by: Optional[str] = None) -> pd.Series:
+def _fill_value(df: pd.DataFrame, col: str, strategy: str, missing: pd.Series, value=None, group_by: Optional[str] = None,
+                formula: Optional[dict] = None, order_by: Optional[str] = None) -> pd.Series:
+    """The value each row would get; None where there is no fair one (those cells stay empty)."""
     observed = df.loc[~missing, col]
+    if strategy == "derived":
+        if not formula or len(formula.get("columns") or []) != 2 or formula.get("kind") not in ("product", "sum"):
+            raise EditError("The formula to compute the values from is missing.")
+        a, b = (_numbers(df[resolve_column(df, c)]) for c in formula["columns"])
+        computed = a * b if formula["kind"] == "product" else a + b
+        return computed.map(lambda v: None if pd.isna(v) else _cell_text(round(float(v), 4)))
+    if strategy == "interpolate":
+        # Straight line between the readings before and after each gap, in date order and per entity; gaps at
+        # the start or end of a series have no reading on one side and stay empty
+        nums = _numbers(df[col]).where(~missing)
+        order = parse_dates(df[resolve_column(df, order_by)]) if order_by else pd.Series(range(len(df)), index=df.index)
+        keys = df[resolve_column(df, group_by)].astype(str) if group_by else pd.Series("", index=df.index)
+        frame = pd.DataFrame({"v": nums, "o": order, "g": keys}).sort_values(["g", "o"], kind="stable")
+        frame["v"] = frame.groupby("g")["v"].transform(lambda s: s.interpolate(limit_area="inside"))
+        return frame["v"].reindex(df.index).map(lambda v: None if pd.isna(v) else _cell_text(round(float(v), 4)))
     if strategy == "value":
         if value is None or str(value).strip() == "":
             raise EditError("Enter the value to fill the empty cells with.")
@@ -251,11 +268,19 @@ def apply_ops(df: pd.DataFrame, ops: list) -> tuple:
             missing = _missing(df[col])
             if op.get("filter"):
                 missing = missing & match_rows(df, op["filter"])
-            fill = _fill_value(df, col, strategy, _missing(df[col]), op.get("value"), op.get("group_by"))
-            df.loc[missing, col] = fill[missing]
+            fill = _fill_value(df, col, strategy, _missing(df[col]), op.get("value"), op.get("group_by"),
+                               op.get("formula"), op.get("order_by"))
+            target = missing & fill.notna()
+            df.loc[target, col] = fill[target]
+            formula = op.get("formula") or {}
             how = {"value": f"'{op.get('value')}'", "mean": "the average", "median": "the median", "mode": "the most common value",
-                   "group_median": f"the median of each '{op.get('group_by')}' group", "group_mode": f"the most common value of each '{op.get('group_by')}' group"}[strategy]
-            summaries.append(f"Filled {plural(int(missing.sum()), 'empty cell')} of '{col}' with {how}")
+                   "group_median": f"the median of each '{op.get('group_by')}' group",
+                   "group_mode": f"the most common value of each '{op.get('group_by')}' group",
+                   "derived": f"{' * ' if formula.get('kind') == 'product' else ' + '}".join(formula.get("columns") or []),
+                   "interpolate": f"estimates from the neighbouring readings (by '{op.get('order_by')}')"}[strategy]
+            left = int(missing.sum()) - int(target.sum())
+            summaries.append(f"Filled {plural(int(target.sum()), 'empty cell')} of '{col}' with {how}"
+                             + (f"; {plural(left, 'cell')} had no fair value and stayed empty" if left else ""))
         elif name == "replace_values":
             col = resolve_column(df, op.get("column"))
             find = str(op.get("find", "")).strip()
