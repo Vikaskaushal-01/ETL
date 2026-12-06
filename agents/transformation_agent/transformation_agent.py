@@ -1,22 +1,17 @@
 import os
 import logging
-import re
 import time
 import warnings
 import pandas as pd
+from backend.utils import null_policy
 from backend.utils.file_utils import read_dataset, clear_cleaned_data_folder, detect_file_info
+from backend.utils.null_policy import is_date_column_name  # noqa: F401 (imported from here by other modules)
 from backend.utils.text import plural
 
 logger = logging.getLogger("etl_transformation_agent")
 
 # Share of non-null values that must parse as dates before a column is rewritten to ISO format
 DATE_PARSE_THRESHOLD = 0.8
-_DATE_NAME_RE = re.compile(r"(^|_)(date|datetime|timestamp|time|dt|dob|created_at|updated_at)(_|$)|_at$|_on$")
-
-
-def is_date_column_name(col: str) -> bool:
-    """Matches date-like column names as whole tokens, so e.g. 'runtime_sec' or 'candidate' are not dates."""
-    return bool(_DATE_NAME_RE.search(str(col).lower()))
 
 
 def standardize_column_name(col) -> str:
@@ -36,12 +31,15 @@ def parse_dates(series: pd.Series) -> pd.Series:
                 return pd.Series(parsed.array.take(codes, allow_fill=True), index=series.index, name=series.name)
         return pd.to_datetime(series, errors="coerce", format="mixed")
 
-def measure_quality(df: pd.DataFrame) -> float:
-    """Share of non-null cells, penalized by duplicate rows, as a 0-100 score."""
+def measure_quality(df: pd.DataFrame, meaningful_nulls: tuple = ()) -> float:
+    """
+    Share of non-null cells, penalized by duplicate rows, as a 0-100 score. Blanks in `meaningful_nulls`
+    columns carry information (an empty delivery date = not delivered yet) and do not count as missing.
+    """
     total_elems = df.shape[0] * df.shape[1]
     if total_elems == 0:
         return 100.0
-    missing = int(df.isnull().sum().sum())
+    missing = int(df.drop(columns=[c for c in meaningful_nulls if c in df.columns]).isnull().sum().sum())
     dups = int(df.duplicated().sum())
     return round(max(0.0, (total_elems - missing - dups) / total_elems * 100), 2)
 
