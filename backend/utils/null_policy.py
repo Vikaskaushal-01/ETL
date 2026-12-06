@@ -177,3 +177,49 @@ def _number(value: float, integer: bool):
 def _bool_tokens(values: pd.Series) -> Optional[set]:
     lowered = set(values.astype(str).str.strip().str.lower().unique())
     return lowered if lowered and lowered <= (TRUE_TOKENS | FALSE_TOKENS) and len(lowered) <= 2 else None
+
+
+# ---------- understanding a column ----------
+
+def column_role(df: pd.DataFrame, col: str, missing: Optional[pd.Series] = None) -> str:
+    series = df[col]
+    missing = missing_mask(series) if missing is None else missing
+    observed = series[~missing]
+    toks = tokens(col)
+    tokset = set(toks)
+    name = "_".join(toks)
+    if observed.empty:
+        return "empty"
+
+    nums = to_numbers(observed)
+    numeric = nums.notna().mean() >= NUMERIC_SHARE
+    bools = _bool_tokens(observed)
+    flag_name = bool((len(toks) > 1 and toks[0] in FLAG_PREFIXES) or tokset & FLAG_TOKENS)
+    # yes/no text is a flag whatever its name; 0/1 numbers only when the name says so (a quantity of 1s is not a flag)
+    if pd.api.types.is_bool_dtype(series) or (bools is not None and (flag_name or not bools <= {"0", "1"})):
+        return "flag"
+    if is_date_column_name(col) or pd.api.types.is_datetime64_any_dtype(series):
+        return "event_date" if tokset & EVENT_DATE_TOKENS else "date"
+    if tokset & CONTACT_TOKENS or name == "id" or (len(toks) > 1 and toks[-1] in ID_SUFFIXES and toks[0] not in COUNT_PREFIXES):
+        return "identifier"
+    if tokset & NAME_TOKENS:
+        return "name"
+    if tokset & MEASUREMENT_TOKENS and numeric:
+        return "measurement"
+    if numeric:
+        if tokset & ZERO_TOKENS:
+            return "zero_default"
+        if tokset & QUANTITY_TOKENS or name in QUANTITY_TOKENS:
+            return "quantity"
+        if tokset & MONEY_TOKENS:  # before counts: "total_price" is an amount, "total_orders" a count
+            return "amount"
+        if tokset & COUNT_TOKENS or (len(toks) > 1 and toks[0] in COUNT_PREFIXES and "id" not in tokset):
+            return "count"
+        return "number"
+    if tokset & FREE_TEXT_TOKENS:
+        return "free_text"
+    distinct = observed.astype(str).str.strip().nunique()
+    if distinct <= CATEGORY_MAX_DISTINCT or distinct <= CATEGORY_MAX_SHARE * len(observed):
+        return "category"
+    lengths = observed.astype(str).str.len()
+    return "free_text" if lengths.median() > 40 else "text"
