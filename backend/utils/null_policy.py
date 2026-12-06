@@ -454,3 +454,67 @@ def plan_nulls(df: pd.DataFrame, skip: tuple = ()) -> dict:
         if roles[c] in ("zero_default", "count", "quantity", "amount", "number", "measurement"):
             numbers[c] = to_numbers(df[c]).where(~masks[c])
     return {c: decide(df, c, roles, numbers) for c in with_missing}
+
+
+# ---------- applying ----------
+
+def apply_decision(df: pd.DataFrame, decision: dict) -> int:
+    """Fills one column of df in place following a decision; returns how many cells were filled."""
+    col = decision["column"]
+    if col not in df.columns:
+        return 0
+    missing = missing_mask(df[col])
+    if not missing.any():
+        return 0
+    before = int(missing.sum())
+    filled = df[col].where(~missing)
+
+    formula = decision.get("formula")
+    if formula:
+        computed = evaluate_formula(df, formula)
+        integer = pd.api.types.is_integer_dtype(df[col])
+        use = missing & computed.notna()
+        if use.any():
+            filled = filled.astype(object)
+            filled[use] = computed[use].map(lambda v: _number(v, integer))
+            missing = missing & ~use
+
+    strategy = decision["strategy"]
+    if strategy in ("value", "median"):
+        if missing.any():
+            filled = filled.astype(object)
+            filled[missing] = decision["value"]
+    elif strategy in ("group_median", "group_mode"):
+        keys = df[decision["group_by"]].astype(str) if decision["group_by"] in df.columns else pd.Series("", index=df.index)
+        by_group = keys.map(decision["group_values"])
+        fallback = decision.get("value")
+        filled = filled.astype(object)
+        filled[missing] = by_group[missing].where(by_group[missing].notna(), fallback)
+
+    filled = filled.infer_objects()
+    if pd.api.types.is_numeric_dtype(df[col]) and not pd.api.types.is_numeric_dtype(filled):
+        numeric = pd.to_numeric(filled, errors="coerce")
+        if numeric.notna().sum() == filled.notna().sum():
+            filled = numeric
+    # Whole numbers stay whole: a blank made pandas read "3" as 3.0, which would be written back as "3.0"
+    if pd.api.types.is_float_dtype(filled) and filled.notna().any() and bool((filled.dropna() % 1 == 0).all()):
+        filled = filled.astype("Int64")
+    df[col] = filled
+    return before - int(missing_mask(df[col]).sum())
+
+
+def describe_fill(decision: dict) -> str:
+    """What the blanks became, for the transformation history."""
+    parts = []
+    if decision.get("formula"):
+        parts.append(formula_text(decision["formula"]))
+    strategy = decision["strategy"]
+    if strategy in ("value", "median"):
+        parts.append(str(decision["value"]))
+    elif strategy == "group_median":
+        parts.append(f"median of each '{decision['group_by']}' group")
+    elif strategy == "group_mode":
+        parts.append(f"most common value of each '{decision['group_by']}' group")
+    elif strategy == "model":
+        parts.append("the ML repair model's prediction")
+    return ", then ".join(parts) if parts else "kept empty"
