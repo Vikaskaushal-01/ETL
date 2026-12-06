@@ -327,13 +327,9 @@ class TransformationAgent:
                 for chunk in pd.read_csv(file_path, encoding=file_info.get("encoding", "utf-8"), sep=delimiter, chunksize=chunk_size, on_bad_lines='skip'):
                     # 1. Clean columns
                     chunk.columns = new_cols
-                    # 2. Trim whitespaces
-                    for col in chunk.columns:
-                        if chunk[col].dtype == object:
-                            try:
-                                chunk[col] = chunk[col].astype(str).str.strip().replace({"nan": None, "None": None, "": None})
-                            except Exception:
-                                pass
+                    # 2. Trim whitespaces and null placeholders, numbers stored as numbers
+                    blank_placeholders(chunk)
+                    cast_numbers(chunk, cast_cols)
                     # 3. Standardize dates (same safety rules as the in-memory path)
                     for col in chunk.columns:
                         if not is_date_column_name(col) or pd.api.types.is_numeric_dtype(chunk[col]):
@@ -345,25 +341,14 @@ class TransformationAgent:
                                 chunk[col] = parsed.dt.strftime('%Y-%m-%d %H:%M:%S').where(parsed.notna(), chunk[col])
                         except Exception:
                             pass
-                    # 4. Fill missing values
-                    for col in chunk.columns:
-                        null_count = int(chunk[col].isnull().sum())
-                        if null_count > 0:
-                            if col == "quantity":
-                                chunk[col] = pd.to_numeric(chunk[col], errors='coerce').fillna(1).astype(int)
-                            elif col == "unit_price":
-                                chunk[col] = pd.to_numeric(chunk[col], errors='coerce').fillna(10.0)
-                            elif col == "total_price" and "unit_price" in chunk.columns and "quantity" in chunk.columns:
-                                calculated_total = pd.to_numeric(chunk["quantity"], errors='coerce') * pd.to_numeric(chunk["unit_price"], errors='coerce')
-                                chunk[col] = pd.to_numeric(chunk[col], errors='coerce').fillna(calculated_total)
-                            elif col in ("customer_name", "customer_id", "order_id"):
-                                pass
-                            else:
-                                if pd.api.types.is_numeric_dtype(chunk[col]):
-                                    chunk[col] = chunk[col].fillna(0)
-                                else:
-                                    chunk[col] = chunk[col].fillna("Unknown")
-                                    
+                    # 4. Custom rules, then the missing-value plan decided on the sample (same values in every chunk)
+                    for rule in custom_rules if isinstance(custom_rules, list) else []:
+                        if rule.get("column") in chunk.columns:
+                            if rule.get("action") == "drop_column":
+                                chunk = chunk.drop(columns=[rule["column"]])
+                            elif rule.get("action") == "fillna":
+                                chunk[rule["column"]] = chunk[rule["column"]].fillna(rule.get("value"))
+                    apply_null_plan(chunk, null_plan)
                     chunk.to_csv(out_f, sep=delimiter, index=False, header=first_chunk)
                     first_chunk = False
         else:
