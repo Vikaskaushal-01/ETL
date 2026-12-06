@@ -369,12 +369,17 @@ class TransformationAgent:
             else:
                 df.to_csv(clean_file_path, index=False)
 
-        # Recalculate post-cleaning quality score
-        quality_after = measure_quality(df)
+        # Recalculate post-cleaning quality score (blanks that mean something are not counted as missing)
+        quality_after = measure_quality(df, meaningful)
 
         # The run's results come from the measured steps above; nothing reads a model's narration of
         # them, so no model is asked (it was the slowest part of this stage)
-        summary_text = "Cleaned and standardized columns. Dropped duplicates and computed missing elements."
+        n_filled = sum(filled.values())
+        n_model = sum(d["missing"] for d in null_plan.values() if d["strategy"] == "model")
+        n_kept = sum(d["missing"] for d in null_plan.values()) - n_filled - n_model
+        summary_text = (f"Cleaned and standardized columns. Dropped duplicates. Missing values were handled per column: "
+                        f"{plural(n_filled, 'blank')} filled by what they mean, {plural(max(n_kept, 0), 'blank')} kept empty on purpose"
+                        + (f", {plural(n_model, 'blank')} left for the ML repair model." if n_model else "."))
 
         execution_time = time.time() - start_time
         logger.info(f"Transformation complete. Clean file stored at {clean_file_path}")
@@ -388,5 +393,8 @@ class TransformationAgent:
             "quality_after": quality_after,
             "summary": summary_text,
             "logs": logs,
+            "null_handling": {col: null_policy.public(d) | {"filled": filled.get(col, 0)} for col, d in null_plan.items()},
+            # Blanks the ML repair model must not fill (readings, open events, keys): they mean something empty
+            "keep_missing": null_policy.keep_columns(null_plan),
             "execution_time": execution_time
         }
