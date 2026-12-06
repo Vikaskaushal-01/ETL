@@ -171,8 +171,25 @@ def column_stats(df: pd.DataFrame) -> list:
 
 # ---------- applying edits ----------
 
-def _fill_value(df: pd.DataFrame, col: str, strategy: str, missing: pd.Series, value=None, group_by: Optional[str] = None) -> pd.Series:
+def _fill_value(df: pd.DataFrame, col: str, strategy: str, missing: pd.Series, value=None, group_by: Optional[str] = None,
+                formula: Optional[dict] = None, order_by: Optional[str] = None) -> pd.Series:
+    """The value each row would get; None where there is no fair one (those cells stay empty)."""
     observed = df.loc[~missing, col]
+    if strategy == "derived":
+        if not formula or len(formula.get("columns") or []) != 2 or formula.get("kind") not in ("product", "sum"):
+            raise EditError("The formula to compute the values from is missing.")
+        a, b = (_numbers(df[resolve_column(df, c)]) for c in formula["columns"])
+        computed = a * b if formula["kind"] == "product" else a + b
+        return computed.map(lambda v: None if pd.isna(v) else _cell_text(round(float(v), 4)))
+    if strategy == "interpolate":
+        # Straight line between the readings before and after each gap, in date order and per entity; gaps at
+        # the start or end of a series have no reading on one side and stay empty
+        nums = _numbers(df[col]).where(~missing)
+        order = parse_dates(df[resolve_column(df, order_by)]) if order_by else pd.Series(range(len(df)), index=df.index)
+        keys = df[resolve_column(df, group_by)].astype(str) if group_by else pd.Series("", index=df.index)
+        frame = pd.DataFrame({"v": nums, "o": order, "g": keys}).sort_values(["g", "o"], kind="stable")
+        frame["v"] = frame.groupby("g")["v"].transform(lambda s: s.interpolate(limit_area="inside"))
+        return frame["v"].reindex(df.index).map(lambda v: None if pd.isna(v) else _cell_text(round(float(v), 4)))
     if strategy == "value":
         if value is None or str(value).strip() == "":
             raise EditError("Enter the value to fill the empty cells with.")
