@@ -208,17 +208,21 @@ class TransformationAgent:
                 })
         logs.append("Standardized all column headers to snake_case.")
 
-        # 2. Trim whitespaces in string columns
-        for col in df.columns:
-            if df[col].dtype == object:
-                # check if there are string values
-                try:
-                    trimmed = df[col].astype(str).str.strip()
-                    # Replace "nan" or "None" back with actual None/null if they were converted
-                    trimmed = trimmed.replace({"nan": None, "None": None, "": None})
-                    df[col] = trimmed
-                except Exception:
-                    pass
+        # 2. Trim whitespaces in string columns and turn null placeholders ("N/A", "null", "-") into nulls
+        blank_placeholders(df)
+
+        # 2b. Text columns holding only numbers ("$1,250.00") become numbers; nothing is lost, so nothing is guessed.
+        #     With the ML repair model on, formats are its job: it repairs them with a logged, undoable repair
+        cast_cols = [] if metadata.get("defer_imputation") else cast_numbers(df, numeric_columns(df))
+        for col in cast_cols:
+            history.append({
+                "column_name": col,
+                "old_value": "text",
+                "new_value": str(df[col].dtype),
+                "reason": "Every value is a number; stored as numbers (currency symbols and thousands separators removed)"
+            })
+        if cast_cols:
+            logs.append(f"Stored {plural(len(cast_cols), 'text column')} as numbers: {', '.join(cast_cols[:8])}.")
 
         # 3. Deduplicate
         if file_size > 10 * 1024 * 1024 and file_path.lower().endswith(('.csv', '.tsv')):
