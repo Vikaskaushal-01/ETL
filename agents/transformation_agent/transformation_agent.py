@@ -131,60 +131,15 @@ def measure_quality(df: pd.DataFrame, meaningful_nulls: tuple = ()) -> float:
 
 
 def fill_missing_values(df: pd.DataFrame, history: list, logs: list) -> pd.DataFrame:
-    """Rule-based fill of missing values (defaults, medians, "Unknown"). Used when the ML repair model
-    is switched off or cannot run; otherwise the model predicts the missing values."""
-    for col in df.columns:
-        null_count = int(df[col].isnull().sum())
-        if null_count > 0:
-            if col == "quantity":
-                # numeric first, then fill: filling a text column with an int is an error in pandas 4
-                df["quantity"] = pd.to_numeric(df["quantity"], errors='coerce').fillna(1).astype(int)
-                history.append({
-                    "column_name": col,
-                    "old_value": "Nulls present",
-                    "new_value": "1",
-                    "reason": f"Imputed {null_count} missing quantities to default value of 1"
-                })
-            elif col == "unit_price":
-                df["unit_price"] = pd.to_numeric(df["unit_price"], errors='coerce')
-                median_val = float(df["unit_price"].median()) if not df["unit_price"].isnull().all() else 10.0
-                df["unit_price"] = df["unit_price"].fillna(median_val)
-                history.append({
-                    "column_name": col,
-                    "old_value": "Nulls present",
-                    "new_value": str(median_val),
-                    "reason": f"Imputed {null_count} missing unit prices to median of {median_val}"
-                })
-            elif col == "total_price" and "unit_price" in df.columns and "quantity" in df.columns:
-                # Recalculate from unit_price * quantity where both are known
-                unit_price = pd.to_numeric(df["unit_price"], errors='coerce')
-                quantity = pd.to_numeric(df["quantity"], errors='coerce')
-                df["total_price"] = pd.to_numeric(df["total_price"], errors='coerce').fillna(quantity * unit_price)
-                history.append({
-                    "column_name": col,
-                    "old_value": "Nulls present",
-                    "new_value": "quantity * unit_price",
-                    "reason": f"Recalculated {null_count} missing total prices using product of quantity and unit price"
-                })
-            elif col == "customer_name" or col == "customer_id" or col == "order_id":
-                # For PK/FK fields, we can't easily guess, we tag as Unknown or leave null for validation rejects
-                pass
-            else:
-                # Generic fill
-                if pd.api.types.is_numeric_dtype(df[col]):
-                    fill_val = 0
-                    df[col] = df[col].fillna(fill_val)
-                else:
-                    fill_val = "Unknown"
-                    df[col] = df[col].fillna(fill_val)
-                history.append({
-                    "column_name": col,
-                    "old_value": "Nulls present",
-                    "new_value": str(fill_val),
-                    "reason": f"Filled {null_count} null elements with default '{fill_val}'"
-                })
-            logs.append(f"Handled {null_count} missing values in column '{col}'.")
-
+    """
+    Fills missing values by what a blank means in each column (backend/utils/null_policy.py). Used when the
+    ML repair model is switched off or cannot run; otherwise the model predicts the estimates.
+    """
+    plan = null_policy.plan_nulls(df)
+    filled = apply_null_plan(df, plan)
+    steps, lines = null_history(plan, filled)
+    history.extend(steps)
+    logs.extend(lines)
     return df
 
 
