@@ -488,12 +488,14 @@ class ReviewAgent:
         effects, distorted = [], False
         observed = pd.to_numeric(raw[col], errors="coerce").dropna()
         is_numeric = len(observed) >= max(3, 0.8 * (len(raw) - nulls))
+        grouped = decision["strategy"] in ("group_median", "group_mode")
         if is_numeric and clean is not None and col in clean.columns:
             after = pd.to_numeric(clean[col], errors="coerce").dropna()
             mean_b, mean_a = float(observed.mean()), float(after.mean()) if len(after) else float("nan")
             std_b, std_a = float(observed.std()), float(after.std()) if len(after) > 1 else float("nan")
             evidence.update(mean_before=mean_b, mean_after=mean_a, std_before=std_b, std_after=std_a)
-            if mean_b and np.isfinite(mean_a):
+            # A per-group fill is meant to move the average toward the groups that were missing, so only its spread is checked
+            if mean_b and np.isfinite(mean_a) and not grouped:
                 shift = (mean_a - mean_b) / abs(mean_b)
                 if abs(shift) >= MEAN_SHIFT:
                     distorted = True
@@ -505,6 +507,9 @@ class ReviewAgent:
                     effects.append(f"the spread (standard deviation) shrank by {shrink:.0%}, from {_num(std_b)} to {_num(std_a)}")
             impact = ("Every missing value now has the same number, so the column looks more uniform than it really is: "
                       "variance and correlations are understated and rows with real values carry less weight in comparisons.")
+            if grouped:
+                impact = (f"Each blank got the typical value of its '{decision['group_by']}' group, so differences inside a group "
+                          "are understated, but comparisons between groups stay fair.")
             if str(fill) in ("0", "0.0"):
                 impact = ("Filling with 0 makes missing readings look like real zeros: sums, averages and minimums are pulled down "
                           "and a model would learn that zero is common.")
@@ -518,23 +523,28 @@ class ReviewAgent:
                                + (" and its most common value" if top_value == str(fill) else ""))
             impact = (f"'{fill}' becomes a category of its own: group counts and shares are distorted and charts by '{col}' "
                       f"show a large '{fill}' bar instead of the real breakdown.")
+            if grouped:
+                impact = f"Each blank got the most common '{col}' of its '{decision['group_by']}' group; a few rows may be wrong."
         else:
             impact = "The filled values are estimates, not observations; results that use this column are partly invented."
 
-        if share < MISSING_MEDIUM and not distorted:
+        estimated_share = estimated / len(raw)
+        if estimated_share < MISSING_MEDIUM and not distorted:
             return None
-        severity = "high" if share >= MISSING_HIGH or (distorted and share >= MISSING_MEDIUM) else "medium"
-        problem = (f"{nulls:,} of {len(raw):,} values ({_pct(share)}) were missing. The agent filled them with '{fill}' "
-                   f"({step.get('reason', 'default fill')}).")
+        severity = "high" if estimated_share >= MISSING_HIGH or (distorted and estimated_share >= MISSING_MEDIUM) else "medium"
+        how = ("The ML repair model predicted them from the other columns of each row." if step.get("strategy") == "model"
+               else decision["reason"])
+        problem = (f"{nulls:,} of {len(raw):,} values ({_pct(share)}) were missing.{derived_note} "
+                   f"The agent filled {'the rest' if derived else 'them'} with {fill}: {how}")
         if effects:
             problem += " As a result " + "; ".join(effects) + "."
-        return _issue(
+        return issue(
             "missing_imputed", severity, "Missing values",
-            f"{_pct(share)} of '{col}' was missing and filled with '{fill}'",
+            f"{_pct(share)} of '{col}' was missing and filled with {fill}",
             problem, impact,
-            f"Decide how '{col}' should be handled: collect the missing values, fill them per group instead of one value for all, "
-            f"mark them as unknown and exclude them from averages, or drop the column. Then re-run.",
-            column=col, evidence=evidence, rows=rows, fixes=_fill_fixes(col, is_numeric),
+            f"Decide how '{col}' should be handled: collect the missing values, keep the agent's choice, pick another fill "
+            f"below, or drop the column. Then process the file again.",
+            column=col, evidence=evidence, rows=rows, fixes=fixes,
         )
 
     def _missing_not_at_random(self, raw, columns) -> list:
