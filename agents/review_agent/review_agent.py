@@ -220,10 +220,17 @@ def _read(path: Optional[str]) -> Optional[pd.DataFrame]:
 
 
 def _fill_applied(history: list, col: str) -> Optional[dict]:
-    """The imputation step the Transformation Agent recorded for a column, if any."""
-    for step in history or []:
-        if step.get("column_name") == col and str(step.get("old_value", "")).lower().startswith("null"):
+    """
+    How a column's blanks were filled, if they were: the imputation step the Transformation Agent recorded,
+    or, when the blanks were left for the ML repair model, a step saying the model predicted them.
+    """
+    steps = [s for s in history or [] if s.get("column_name") == col]
+    for step in steps:
+        if step.get("strategy") not in ("keep", "model") and str(step.get("old_value", "")).lower().startswith("null"):
             return step
+    if any(s.get("strategy") == "model" for s in steps):
+        return {"new_value": "the ML repair model's predictions", "strategy": "model",
+                "reason": "predicted by the ML repair model from the other columns of each row"}
     return None
 
 
@@ -263,6 +270,12 @@ class ReviewAgent:
                 clean.columns = [standardize_column_name(c) for c in clean.columns]
             history = transformation_history or []
             columns = list(raw.columns)[:MAX_COLUMNS_CHECKED]
+            try:
+                # What each column's blanks mean, decided the same way the Transformation Agent decides it
+                self._plan = null_policy.plan_nulls(raw)
+            except Exception as e:
+                logger.warning(f"Missing-value policy failed: {e}")
+                self._plan = {}
             for col in columns:
                 for check in (self._missing_values, self._mixed_types, self._dates, self._outliers):
                     try:
