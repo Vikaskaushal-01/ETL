@@ -135,3 +135,17 @@ def test_editor_interpolates_and_derives():
     assert out["temperature"].tolist() == ["10", "12", "14", "", "20", "22", "24", "26"]  # S1's last gap has no reading after it
     assert out["total"].tolist() == ["10", "15", "20", "25", "2", "2", "2", "2"]
     assert "stayed empty" in summary[0]
+
+
+def test_ml_mode_keeps_exact_fills_and_leaves_estimates_to_the_model(tmp_path):
+    path = tmp_path / "orders.csv"
+    _orders().to_csv(path, index=False)
+    res = TransformationAgent().run(str(path), {"defer_imputation": True}, output_dir=str(tmp_path / "clean"))
+    clean = pd.read_csv(res["clean_dataset_path"])
+    plan = res["null_handling"]
+    assert (clean["discount"] == 0).sum() == 12  # exact: a blank discount is no discount
+    assert plan["unit_price"]["strategy"] == "model" and clean["unit_price"].isna().sum() == 12  # estimate: the model's job
+    assert {"rating", "delivered_at", "notes"} <= set(res["keep_missing"])  # the model must leave these empty
+    assert "unit_price" not in res["keep_missing"]
+    review_step = [s for s in res["transformation_steps"] if s["column_name"] == "unit_price"][0]
+    assert review_step["strategy"] == "model"
