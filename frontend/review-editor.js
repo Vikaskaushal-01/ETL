@@ -76,9 +76,22 @@ function renderEditorIssues() {
                         <input type="text" class="page-input" data-fix-value="${n}:${f}" placeholder="${fix.needs === 'replace' ? 'Replace with' : 'Value'}">
                         <button class="btn-refresh" data-fix="${n}:${f}" title="${escapeHtml(fix.label)}"><i class="fa-solid fa-wand-magic-sparkles"></i> ${escapeHtml(fix.label.replace('...', ''))}</button>
                     </div>` : `
-                    <button class="btn-refresh editor-fix" data-fix="${n}:${f}"><i class="fa-solid fa-wand-magic-sparkles"></i> ${escapeHtml(fix.label)}</button>`).join('')}
+                    <button class="btn-refresh editor-fix ${fix.recommended ? 'is-recommended' : ''}" data-fix="${n}:${f}"${fix.recommended ? ' title="What the AI would do with this column"' : ''}>
+                        <i class="fa-solid ${fix.recommended ? 'fa-star' : 'fa-wand-magic-sparkles'}"></i> ${escapeHtml(fix.label)}
+                        ${fix.recommended ? '<span class="editor-reco-tag">Recommended</span>' : ''}
+                    </button>`).join('')}
             </div>
         </div>`).join('');
+}
+
+// How the AI reads the column's blanks (e.g. "a blank discount means no discount") and what it would do
+function recommendationHtml(reco) {
+    if (!reco) return '';
+    return `<div class="editor-reco">
+        <i class="fa-solid fa-lightbulb"></i>
+        <span><strong>AI recommends:</strong> ${escapeHtml(reco.summary)}.
+            <span class="editor-reco-why">${escapeHtml(reco.reason)}</span></span>
+    </div>`;
 }
 
 function issueFixOp(key) {
