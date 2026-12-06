@@ -68,3 +68,70 @@ def test_counts_with_real_zeros_are_not_zero_filled():
     dense = pd.DataFrame({"num_visits": [0, 2, 3, None, 4, None] * 5})
     assert null_policy.plan_nulls(sparse)["num_visits"]["value"] == 0
     assert null_policy.plan_nulls(dense)["num_visits"]["strategy"] == "median"
+
+
+def test_identifiers_names_and_mostly_empty_columns_are_kept():
+    df = pd.DataFrame({"customer_id": ["C1", None, "C3"] * 5, "customer_name": ["a", None, "c"] * 5,
+                       "amount_paid": [10.0, None, None] * 5, "zip_code": ["01234", None, "02345"] * 5})
+    plan = null_policy.plan_nulls(df)
+    assert plan["customer_id"]["strategy"] == "keep" and plan["customer_name"]["strategy"] == "keep"
+    assert plan["amount_paid"]["role"] == "amount" and plan["amount_paid"]["strategy"] == "keep"  # 67% missing
+    assert plan["zip_code"]["role"] == "identifier"
+    assert null_policy.lossless_numbers(df["zip_code"]) is None  # leading zeros are kept as text
+
+
+def test_placeholders_and_money_text():
+    s = pd.Series(["$1,250.00", "N/A", "(30)", "null", "42"])
+    assert null_policy.missing_mask(s).tolist() == [False, True, False, True, False]
+    assert null_policy.to_numbers(s).dropna().tolist() == [1250.0, -30.0, 42.0]
+
+
+def test_transformation_agent_uses_the_policy(tmp_path):
+    path = tmp_path / "orders.csv"
+    _orders().to_csv(path, index=False)
+    res = TransformationAgent().run(str(path), {}, output_dir=str(tmp_path / "clean"))
+    clean = pd.read_csv(res["clean_dataset_path"])
+    assert clean["rating"].isna().sum() == 12 and clean["delivered_at"].isna().sum() == 12
+    assert (clean["discount"] == 0).sum() == 12
+    assert "Unknown" not in clean["order_date"].astype(str).tolist()
+    kept = [s for s in res["transformation_steps"] if s.get("strategy") == "keep"]
+    assert {s["column_name"] for s in kept} >= {"rating", "delivered_at", "notes"}
+    assert res["null_handling"]["discount"]["filled"] == 12
+
+
+def test_custom_fill_rule_wins(tmp_path):
+    path = tmp_path / "orders.csv"
+    _orders().to_csv(path, index=False)
+    res = TransformationAgent().run(str(path), {"custom_rules": [{"column": "rating", "action": "fillna", "value": 3}]},
+                                    output_dir=str(tmp_path / "clean"))
+    assert pd.read_csv(res["clean_dataset_path"])["rating"].isna().sum() == 0
+    assert "rating" not in res["null_handling"]
+
+
+def test_review_recommends_the_policy_fix(tmp_path):
+    df = _orders()
+    df.loc[:60, "rating"] = None  # half the ratings missing: a decision for a person
+    path = tmp_path / "orders.csv"
+    df.to_csv(path, index=False)
+    res = TransformationAgent().run(str(path), {}, output_dir=str(tmp_path / "clean"))
+    review = ReviewAgent().run(str(path), res["clean_dataset_path"], res["transformation_steps"])
+    issues = {i["column"]: i for i in review["issues"] if i["category"] == "Missing values"}
+    assert issues["rating"]["code"] == "missing_kept" and issues["rating"]["severity"] == "high"
+    assert issues["rating"]["recommendation"]["strategy"] == "keep"
+    assert "delivered_at" not in issues  # an empty delivery date means "not delivered yet"
+    assert "total_price" not in issues  # recomputed exactly from its formula
+
+
+def test_editor_interpolates_and_derives():
+    df = pd.DataFrame({"sensor_id": ["S1"] * 4 + ["S2"] * 4,
+                       "reading_time": ["2024-01-0%d" % d for d in (1, 2, 3, 4)] * 2,
+                       "temperature": ["10", "", "14", "", "20", "", "", "26"],
+                       "a": ["2", "3", "4", "5", "1", "1", "1", "1"], "b": ["5", "5", "5", "5", "2", "2", "2", "2"],
+                       "total": ["10", "", "20", "25", "2", "", "2", "2"]})
+    out, summary = data_editor.apply_ops(df.copy(), [
+        {"op": "fill_missing", "column": "temperature", "strategy": "interpolate", "order_by": "reading_time", "group_by": "sensor_id"},
+        {"op": "fill_missing", "column": "total", "strategy": "derived", "formula": {"kind": "product", "columns": ["a", "b"]}},
+    ])
+    assert out["temperature"].tolist() == ["10", "12", "14", "", "20", "22", "24", "26"]  # S1's last gap has no reading after it
+    assert out["total"].tolist() == ["10", "15", "20", "25", "2", "2", "2", "2"]
+    assert "stayed empty" in summary[0]
