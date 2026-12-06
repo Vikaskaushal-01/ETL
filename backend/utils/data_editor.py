@@ -12,7 +12,7 @@ from typing import Optional
 import pandas as pd
 
 from agents.transformation_agent.transformation_agent import parse_dates, standardize_column_name
-from backend.utils import pii
+from backend.utils import null_policy, pii
 from backend.utils.file_utils import detect_file_info, read_dataset
 from backend.utils.text import plural
 
@@ -21,8 +21,8 @@ EXCEL_TYPES = {"xlsx", "xlsm"}
 JSON_TYPES = {"json"}
 EDITABLE_TYPES = DELIMITED_TYPES | EXCEL_TYPES | JSON_TYPES
 MAX_EDIT_ROWS = int(os.getenv("MAX_EDIT_ROWS", "200000"))
-NULL_TOKENS = {"", "nan", "none", "null", "n/a", "na", "-"}
-FILL_STRATEGIES = {"value", "mean", "median", "mode", "group_median", "group_mode"}
+NULL_TOKENS = null_policy.NULL_TOKENS
+FILL_STRATEGIES = {"value", "mean", "median", "mode", "group_median", "group_mode", "derived", "interpolate"}
 
 
 class EditError(ValueError):
