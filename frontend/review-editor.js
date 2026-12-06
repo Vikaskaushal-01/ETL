@@ -67,6 +67,7 @@ function renderEditorIssues() {
                 <span class="sev-tag ${escapeHtml(issue.severity)}">${REVIEW_SEVERITY_LABELS[issue.severity] || escapeHtml(issue.severity)}</span>
                 <strong>${escapeHtml(issue.title)}</strong>
             </div>
+            ${recommendationHtml(issue.recommendation)}
             <p class="editor-issue-text">${escapeHtml(issue.action)}</p>
             <div class="editor-fixes">
                 ${issue.rows ? `<button class="btn-refresh editor-show-rows" data-issue="${n}"><i class="fa-solid fa-filter"></i> Show these rows</button>` : ''}
