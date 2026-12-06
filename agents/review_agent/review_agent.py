@@ -400,34 +400,89 @@ class ReviewAgent:
         if not nulls:
             return None
         share = nulls / len(raw)
+        plan = getattr(self, "_plan", None) or {}
+        decision = plan.get(col) or null_policy.decide(raw, col)
+        role = decision["role"]
         step = _fill_applied(history, col)
         fill = step.get("new_value") if step else None
-        evidence = {"missing": nulls, "rows": len(raw), "missing_share": round(share, 4), "filled_with": fill}
+        evidence = {"missing": nulls, "rows": len(raw), "missing_share": round(share, 4), "filled_with": fill,
+                    "role": role, "policy": decision["strategy"]}
         rows = {"kind": "missing", "column": col}
+        recommendation = _recommendation(decision)
+        fixes = _fill_fixes(raw, col, decision, plan)
+
+        def issue(*args, **kwargs):
+            found = _issue(*args, **kwargs)
+            found["recommendation"] = recommendation
+            return found
 
         if share >= 0.999:
-            return _issue(
+            return issue(
                 "column_empty", "high", "Missing values",
                 f"Column '{col}' is completely empty",
                 f"All {len(raw):,} values of '{col}' are missing."
                 + (f" The agent filled every one with '{fill}', so the column now holds no real information." if fill is not None else ""),
                 "Any analysis that uses this column is working with made-up values; the column looks valid but is not.",
                 f"Find out why the source does not send '{col}'. Drop the column, or get the values and re-run.",
-                column=col, evidence=evidence, fixes=[_fix(f"Remove column '{col}'", {"op": "drop_column", "column": col})],
+                column=col, evidence=evidence, fixes=[_fix(f"Remove column '{col}'", {"op": "drop_column", "column": col}, recommended=True)],
             )
 
+        # Blanks that carry meaning (not delivered yet, no comment written) are correct as they are
+        if decision.get("meaningful") and fill is None:
+            return None
+
+        # Values recomputed exactly from their formula (total = quantity * unit price) are not estimates
+        formula = decision.get("formula")
+        derived = 0
+        if formula:
+            derived = int((raw[col].isna() & null_policy.evaluate_formula(raw, formula).notna()).sum())
+            if derived >= nulls:
+                return None
+        estimated = nulls - derived
+        derived_note = f" {derived:,} of them were computed exactly as {null_policy.formula_text(formula)}." if derived else ""
+
         if fill is None:
-            # Keys and names are never guessed; leaving them empty usually makes the row fail validation
             if share < MISSING_MEDIUM:
                 return None
-            return _issue(
-                "missing_unfilled", "high" if share >= MISSING_HIGH else "medium", "Missing values",
-                f"{nulls:,} rows ({_pct(share)}) have no '{col}'",
-                f"'{col}' looks like an identifier or name, so the agent cannot invent a value and left it empty.",
-                "Rows without it cannot be matched to other tables and may have been rejected; joins and per-entity counts will miss them.",
-                f"Supply the missing '{col}' values in the source, or confirm those rows should be dropped, then re-run.",
-                column=col, evidence=evidence, rows=rows,
-                fixes=[_fix(f"Delete the rows without '{col}'", {"op": "delete_matching", "filter": rows})],
+            severity = "high" if share >= MISSING_HIGH else "medium"
+            if role in ("identifier", "name"):
+                # Keys and names are never guessed; leaving them empty usually makes the row fail validation
+                return issue(
+                    "missing_unfilled", severity, "Missing values",
+                    f"{nulls:,} rows ({_pct(share)}) have no '{col}'",
+                    f"{decision['reason']}",
+                    "Rows without it cannot be matched to other tables and may have been rejected; joins and per-entity counts will miss them.",
+                    f"Supply the missing '{col}' values in the source, or confirm those rows should be dropped, then re-run.",
+                    column=col, evidence=evidence, rows=rows,
+                    fixes=[_fix(f"Delete the rows without '{col}'", {"op": "delete_matching", "filter": rows}, recommended=True)]
+                    + [f for f in fixes if f["op"].get("strategy") == "value" and f["needs"]],
+                )
+            return issue(
+                "missing_kept", severity, "Missing values",
+                f"{_pct(share)} of '{col}' is missing and was left empty",
+                f"{nulls:,} of {len(raw):,} values are missing. {decision['reason']}",
+                f"Averages, totals and charts of '{col}' use only the {len(raw) - nulls:,} rows that have a value. If the rows "
+                "without one differ from the rest (another site, device, group or period), those results are biased, and "
+                f"analyses that need '{col}' on every row drop these rows.",
+                f"Recover the values from the source if you can. If an estimate is acceptable for how '{col}' is used, apply "
+                "one of the fixes below; otherwise leaving them empty is the safe choice.",
+                column=col, evidence=evidence, rows=rows, fixes=fixes,
+            )
+
+        # Blanks that mean "none" (no discount, never ticked) are filled with their true value by design;
+        # only worth a note when the column also records real zeros, so a blank could mean "unknown" too
+        if decision["strategy"] == "value" and role in ("zero_default", "count", "flag"):
+            observed = pd.to_numeric(raw[col], errors="coerce")
+            if role == "flag" or share < MISSING_MEDIUM or not (observed == 0).any():
+                return None
+            return issue(
+                "missing_zero_ambiguous", "medium", "Missing values",
+                f"{_pct(share)} of '{col}' was blank and set to 0",
+                f"{nulls:,} of {len(raw):,} values were blank. {decision['reason']} But the column also records real "
+                f"zeros ({int((observed == 0).sum()):,} rows), so some blanks may be unknown rather than none.",
+                f"If those blanks were really unknown, totals of '{col}' are understated and its average is pulled toward 0.",
+                f"Check with the data owner what a blank '{col}' means in the source.",
+                column=col, evidence=evidence, rows=rows, fixes=fixes,
             )
 
         effects, distorted = [], False
