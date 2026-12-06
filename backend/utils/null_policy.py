@@ -320,3 +320,122 @@ def formula_text(formula: dict) -> str:
 def evaluate_formula(df: pd.DataFrame, formula: dict) -> pd.Series:
     a, b = (to_numbers(df[c]) if c in df.columns else pd.Series(np.nan, index=df.index) for c in formula["columns"])
     return a * b if formula["kind"] == "product" else a + b
+
+
+# ---------- deciding ----------
+
+def _decision(col, role, strategy, reason, **extra) -> dict:
+    return {"column": col, "role": role, "strategy": strategy, "reason": reason, **extra}
+
+
+def decide(df: pd.DataFrame, col: str, roles: Optional[dict] = None, numbers: Optional[dict] = None) -> dict:
+    """How empty cells of one column should be handled, with the reason. See the module docstring."""
+    roles = roles if roles is not None else {c: column_role(df, c) for c in df.columns[:MAX_COLUMNS]}
+    missing = missing_mask(df[col])
+    n_missing, rows = int(missing.sum()), len(df)
+    share = n_missing / rows if rows else 0.0
+    role = roles.get(col) or column_role(df, col, missing)
+    base = {"missing": n_missing, "rows": rows, "share": round(share, 4)}
+    what = ROLE_LABELS.get(role, "data")
+    label = f"'{col}' holds {what}"
+
+    if role == "empty":
+        return _decision(col, role, "keep", f"'{col}' has no values at all, so there is nothing to estimate from.", **base)
+    if role == "identifier":
+        return _decision(col, role, "keep", f"{label}; a made-up key would link the row to the wrong record, so blanks stay empty "
+                         "(rows without a required key are rejected at load and listed for review).", **base)
+    if role == "name":
+        return _decision(col, role, "keep", f"{label}; a name cannot be guessed, so blanks stay empty.", **base)
+    if role == "free_text":
+        return _decision(col, role, "keep", f"{label}; an empty entry means nothing was written, which is information in itself.",
+                         meaningful=True, **base)
+    if role == "event_date":
+        return _decision(col, role, "keep", f"{label}: an empty '{col}' usually means the event has not happened yet "
+                         "(still open, not delivered, still active), so the blank is kept as it is.", meaningful=True, **base)
+    if role == "date":
+        return _decision(col, role, "keep", f"{label}; a guessed date would put the row in the wrong period of every time "
+                         "analysis, so blanks stay empty.", **base)
+    if role == "measurement":
+        return _decision(col, role, "keep", f"{label}: each value is an observation. Filling it would invent a reading "
+                         "(and 0 is usually an impossible one), so blanks stay empty and are left out of averages.", **base)
+
+    observed = df.loc[~missing, col]
+    if role == "flag":
+        present = _bool_tokens(observed) or {str(v).lower() for v in observed.unique()}
+        if len(present) == 1:
+            only = next(iter(present))
+            sample = str(observed.iloc[0]).strip()
+            opposite = OPPOSITE.get(only, "false")
+            fill = (opposite.capitalize() if sample[:1].isupper() else opposite)
+            if pd.api.types.is_bool_dtype(df[col]):
+                fill = not bool(observed.iloc[0])
+            return _decision(col, role, "value", f"{label} that only ever records '{sample}': it works like a checkbox, so an "
+                             f"empty cell means '{fill}'.", value=fill, **base)
+        return _decision(col, role, "keep", f"{label} that uses both answers, so a blank is genuinely unknown; guessing would "
+                         "change the yes/no counts.", **base)
+
+    if role in ("zero_default", "count", "quantity", "amount", "number"):
+        nums = numbers[col] if numbers and col in numbers else to_numbers(df[col])
+        values = nums[~missing].dropna()
+        integer = _is_integer(values)
+        formula = find_formula(df, col, numbers) if numbers and col in numbers else None
+        extra = {"formula": formula} if formula else {}
+        derived_note = (f" Where '{formula_text(formula)}' is known the value is computed from it (it matches "
+                        f"{formula['match']:.0%} of complete rows).") if formula else ""
+
+        if role == "zero_default":
+            return _decision(col, role, "value", f"{label}: a blank means nothing was charged or happened, so the true value is 0."
+                             + derived_note, value=0, **extra, **base)
+        if role == "count":
+            if not (values == 0).any():
+                return _decision(col, role, "value", f"{label} that never records 0, so blanks are how the source writes "
+                                 "\"none\"; they become 0." + derived_note, value=0, **extra, **base)
+        if role == "quantity":
+            counts = values.value_counts(normalize=True)
+            if len(counts) and counts.iloc[0] >= 0.5:
+                fill = _number(counts.index[0], integer)
+                return _decision(col, role, "value", f"{label}; {counts.iloc[0]:.0%} of rows have {fill}, so a blank is most "
+                                 f"likely {fill}." + derived_note, value=fill, **extra, **base)
+
+        limit = GENERIC_IMPUTE_SHARE if role == "number" else MAX_IMPUTE_SHARE
+        if share > limit and not formula:
+            return _decision(col, role, "keep", f"{label} but {share:.0%} of it is missing: an estimate would be mostly invented, "
+                             "so blanks stay empty for a person to decide.", **base)
+        if values.empty:
+            return _decision(col, role, "keep", f"'{col}' has no numbers to estimate from.", **extra, **base)
+
+        group = best_numeric_group(df, col, nums.where(~missing), roles)
+        if group and (group[1] <= GROUP_STRONG or role in ("amount", "quantity", "count")):
+            g, ratio = group
+            keys = df[g].astype(str)
+            medians = values.groupby(keys[values.index]).median()
+            group_values = {k: _number(v, integer) for k, v in medians.items()}
+            overall = _number(values.median(), integer)
+            return _decision(col, role, "group_median", f"{label} that depends on '{g}' (values vary {1 - ratio:.0%} less within "
+                             f"each '{g}' than overall), so each blank gets the median of rows with the same '{g}'."
+                             + derived_note, group_by=g, group_values=group_values, value=overall, explains=round(1 - ratio, 4),
+                             **extra, **base)
+        fill = _number(values.median(), integer)
+        skew = abs(float(values.mean()) - float(values.median())) / (float(values.std()) or 1.0)
+        why = "the median (not the average, which a few large values would pull)" if skew > 0.2 else "the median"
+        if role == "count":
+            label = f"{label} that also records real zeros, so a blank is unknown, not 0;"
+        return _decision(col, role, "median", f"{label}; blanks get {why}, {fill}." + derived_note, value=fill, **extra, **base)
+
+    # Categories and other text
+    if share > MAX_IMPUTE_SHARE:
+        return _decision(col, role, "keep", f"{label} but {share:.0%} of it is missing, so blanks stay empty for a person to decide.",
+                         **base)
+    group = best_text_group(df, col, ~missing, roles)
+    if group:
+        g, accuracy = group
+        keys = df[g].astype(str)
+        values = observed.astype(str).str.strip()
+        modes = values.groupby(keys[values.index]).agg(lambda s: s.value_counts().index[0])
+        return _decision(col, role, "group_mode", f"{label} that is determined by '{g}' (the most common '{col}' of each '{g}' "
+                         f"is right for {accuracy:.0%} of rows), so blanks get the value of rows with the same '{g}'.",
+                         group_by=g, group_values=modes.to_dict(), value=UNKNOWN, explains=round(accuracy, 4), **base)
+    if role == "category":
+        return _decision(col, role, "value", f"{label}; blanks become '{UNKNOWN}' so they stay visible as their own group instead "
+                         "of being counted as the most common category.", value=UNKNOWN, **base)
+    return _decision(col, role, "keep", f"{label} with many different values; a guess would be wrong, so blanks stay empty.", **base)
