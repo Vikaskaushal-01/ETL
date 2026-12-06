@@ -326,12 +326,13 @@ def transformation_node(state: PipelineState) -> dict:
                 "Column headers successfully standardized to snake_case.",
                 "Whitespace trimming executed across all textual records.",
                 f"Removed duplicate rows. Dataset quality index improved: {res.get('quality_before')}% -> {res.get('quality_after')}%.",
-                ("Missing values are left for the trained ML repair model to predict." if ml_on else
-                 "Null values imputed: default quantities filled, prices imputed using median reference values."),
+                res.get("summary") or "Missing values handled per column.",
+            ] + [line for line in res.get("logs", []) if line.startswith("'") or line.startswith("Stored ")] + [
                 "Data cleaning completed successfully. Outputs saved."
             ] + contract_logs,
             metadata={
                 "transformation_history": res.get("transformation_steps", []),
+                "null_handling": res.get("null_handling", {}),
                 "contracts": (contract_outcome or {}).get("summary")
             }
         )
