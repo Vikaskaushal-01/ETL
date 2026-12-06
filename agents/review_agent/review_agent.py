@@ -104,21 +104,82 @@ def _issue(code, severity, category, title, problem, impact, action, column=None
     }
 
 
-def _fix(label: str, op: dict, needs: Optional[str] = None) -> dict:
-    """A suggested edit; `needs` names a value the reviewer has to type first (e.g. "replace")."""
-    return {"label": label, "op": op, "needs": needs}
+def _fix(label: str, op: dict, needs: Optional[str] = None, recommended: bool = False) -> dict:
+    """
+    A suggested edit; `needs` names a value the reviewer has to type first (e.g. "replace"). `recommended`
+    marks the fix the missing-value policy would choose for this column.
+    """
+    return {"label": label, "op": op, "needs": needs, "recommended": recommended}
 
 
-def _fill_fixes(col: str, numeric: bool) -> list:
+def _fill(col: str, strategy: str, **extra) -> dict:
+    return {"op": "fill_missing", "column": col, "strategy": strategy, **extra}
+
+
+def _order_and_entity(raw: pd.DataFrame, plan: dict, col: str) -> tuple:
+    """A date column to put readings in order, and a repeating id (patient, sensor, store) to keep series apart."""
+    roles = {c: (plan.get(c) or {}).get("role") or null_policy.column_role(raw, c) for c in raw.columns[:null_policy.MAX_COLUMNS]}
+    dates = [c for c, r in roles.items() if r in ("date", "event_date") and c != col and raw[c].notna().mean() > 0.9]
+    order = next((c for c in dates if "event" not in roles[c]), dates[0] if dates else None)
+    entity = next((c for c, r in roles.items() if r == "identifier" and 1 < raw[c].nunique() < 0.5 * len(raw)), None)
+    return order, entity
+
+
+def _fill_fixes(raw: pd.DataFrame, col: str, decision: dict, plan: dict) -> list:
+    """The policy's own choice first (marked recommended), then the reasonable alternatives."""
+    role, strategy, value, group = decision["role"], decision["strategy"], decision.get("value"), decision.get("group_by")
+    numeric = role in ("zero_default", "count", "quantity", "amount", "number", "measurement")
+    fixes, used = [], set()
+
+    def add(label, op, recommended=False, needs=None):
+        key = (op.get("strategy"), str(op.get("value")), op.get("group_by"))
+        if key not in used:
+            used.add(key)
+            fixes.append(_fix(label, op, needs=needs, recommended=recommended))
+
+    if decision.get("formula"):
+        f = decision["formula"]
+        add(f"Compute empty '{col}' as {null_policy.formula_text(f)}", _fill(col, "derived", formula=f), recommended=True)
+    if strategy == "group_median":
+        add(f"Fill empty '{col}' with the median of each '{group}'", _fill(col, "group_median", group_by=group), recommended=True)
+    elif strategy == "group_mode":
+        add(f"Fill empty '{col}' with the most common value of each '{group}'", _fill(col, "group_mode", group_by=group), recommended=True)
+    elif strategy == "median":
+        add(f"Fill empty '{col}' with the median ({value})", _fill(col, "median"), recommended=True)
+    elif strategy == "value":
+        add(f"Fill empty '{col}' with '{value}'", _fill(col, "value", value=str(value)), recommended=True)
+
     if numeric:
-        fixes = [_fix(f"Fill empty '{col}' with the median", {"op": "fill_missing", "column": col, "strategy": "median"}),
-                 _fix("Fill with the average", {"op": "fill_missing", "column": col, "strategy": "mean"})]
+        if role == "measurement":
+            order, entity = _order_and_entity(raw, plan, col)
+            if order:
+                add(f"Estimate each gap from the readings before and after it (by '{order}'"
+                    + (f", per '{entity}'" if entity else "") + ")",
+                    _fill(col, "interpolate", order_by=order, group_by=entity))
+        add(f"Fill empty '{col}' with the median", _fill(col, "median"))
+        add("Fill with the average", _fill(col, "mean"))
+        if role != "measurement":
+            add(f"Fill with 0 (a blank means none)", _fill(col, "value", value="0"))
+    elif role in ("category", "text", "flag"):
+        add(f"Fill empty '{col}' with the most common value", _fill(col, "mode"))
+        if role == "category":
+            add(f"Fill with '{null_policy.UNKNOWN}'", _fill(col, "value", value=null_policy.UNKNOWN))
+    add("Fill with a value I choose", _fill(col, "value", value=None), needs="value")
+    fixes.append(_fix(f"Delete the rows without '{col}'", {"op": "delete_matching", "filter": {"kind": "missing", "column": col}}))
+    fixes.append(_fix(f"Remove column '{col}'", {"op": "drop_column", "column": col}))
+    return fixes
+
+
+def _recommendation(decision: dict) -> dict:
+    """What the policy recommends for a column's blanks and why, shown next to the fixes."""
+    strategy, formula = decision["strategy"], decision.get("formula")
+    if strategy == "keep":
+        summary = (f"Compute the blanks as {null_policy.formula_text(formula)}, leave the rest empty" if formula
+                   else "Leave the blanks empty")
     else:
-        fixes = [_fix(f"Fill empty '{col}' with the most common value", {"op": "fill_missing", "column": col, "strategy": "mode"})]
-    return fixes + [
-        _fix("Fill with a value I choose", {"op": "fill_missing", "column": col, "strategy": "value", "value": None}, needs="value"),
-        _fix(f"Remove column '{col}'", {"op": "drop_column", "column": col}),
-    ]
+        summary = f"{'Compute' if formula else 'Fill'} the blanks {'as' if formula else 'with'} {null_policy.describe_fill(decision)}"
+    return {"role": decision["role"], "role_label": null_policy.ROLE_LABELS.get(decision["role"], decision["role"]),
+            "strategy": strategy, "summary": summary, "reason": decision["reason"]}
 
 
 def _pct(share: float) -> str:
