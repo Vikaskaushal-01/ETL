@@ -7524,6 +7524,49 @@ tr.row-selected td {
     color: var(--color-blue);
 }
 
+/* What the missing-value policy recommends for a column, and the fix that applies it */
+.editor-reco {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    margin: 0 0 8px;
+    padding: 8px 10px;
+    border-radius: var(--radius-md);
+    background: var(--color-blue-soft);
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--text-primary);
+}
+
+.editor-reco > i {
+    margin-top: 2px;
+    color: var(--color-blue);
+}
+
+.editor-reco-why {
+    display: block;
+    margin-top: 2px;
+    color: var(--text-secondary);
+}
+
+.editor-fixes .btn-refresh.is-recommended {
+    border-color: var(--color-blue);
+    background: var(--color-blue-soft);
+    color: var(--color-blue-strong);
+    font-weight: 600;
+}
+
+.editor-reco-tag {
+    margin-left: auto;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--color-blue);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 600;
+    flex-shrink: 0;
+}
+
 .editor-edits {
     display: flex;
     flex-direction: column;
