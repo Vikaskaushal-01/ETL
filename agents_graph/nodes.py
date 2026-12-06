@@ -354,6 +354,7 @@ def transformation_node(state: PipelineState) -> dict:
     return {
         "dataset_path": res.get("clean_dataset_path"),
         "transformation_history": res.get("transformation_steps"),
+        "keep_missing": res.get("keep_missing") or [],
         "quality_score": res.get("quality_after"),
         "execution_logs": logs
     }
@@ -454,7 +455,9 @@ def ml_repair_node(state: PipelineState) -> dict:
                 if ml_drift_enabled():
                     reference = ml_registry.load_pool(owner, key)  # before this file's rows join it
                 ml_registry.add_to_pool(owner, key, df[select_clean_rows(df, pk, fks).to_numpy()])
-            repaired, repair_log = model.repair(df, {"parent_keys": ml_runtime.parent_keys(table, list(df.columns))})
+            # Blanks that mean something empty (a reading not taken, not delivered yet) are not the model's to fill
+            repaired, repair_log = model.repair(df, {"parent_keys": ml_runtime.parent_keys(table, list(df.columns)),
+                                                     "keep_missing": state.get("keep_missing") or []})
             drift = model.drift_score(df)
             if reference is not None:
                 try:
