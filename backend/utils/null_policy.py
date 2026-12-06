@@ -439,3 +439,18 @@ def decide(df: pd.DataFrame, col: str, roles: Optional[dict] = None, numbers: Op
         return _decision(col, role, "value", f"{label}; blanks become '{UNKNOWN}' so they stay visible as their own group instead "
                          "of being counted as the most common category.", value=UNKNOWN, **base)
     return _decision(col, role, "keep", f"{label} with many different values; a guess would be wrong, so blanks stay empty.", **base)
+
+
+def plan_nulls(df: pd.DataFrame, skip: tuple = ()) -> dict:
+    """A decision for every column with empty cells (and none for complete ones)."""
+    columns = list(df.columns[:MAX_COLUMNS])
+    masks = {c: missing_mask(df[c]) for c in columns}
+    with_missing = [c for c in columns if masks[c].any() and c not in skip]
+    if not with_missing:
+        return {}
+    roles = {c: column_role(df, c, masks[c]) for c in columns}
+    numbers = {}
+    for c in columns:
+        if roles[c] in ("zero_default", "count", "quantity", "amount", "number", "measurement"):
+            numbers[c] = to_numbers(df[c]).where(~masks[c])
+    return {c: decide(df, c, roles, numbers) for c in with_missing}
