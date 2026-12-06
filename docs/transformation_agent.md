@@ -70,9 +70,20 @@ The agent performs standard cleaning rules automatically on ingestion:
 Each modification records a transaction trace returned inside the response payload:
 ```json
 {
-  "column_name": "total_cost",
-  "old_value": "$1,250.00",
-  "new_value": 1250.00,
-  "reason": "Coerced string representation into a float data type and removed currency symbols"
+  "column_name": "discount",
+  "old_value": "Nulls present",
+  "new_value": "0",
+  "reason": "Filled 40 of 40 missing values: 'discount' holds an amount that only exists when something happened: a blank means nothing was charged or happened, so the true value is 0.",
+  "strategy": "value",
+  "role": "zero_default",
+  "filled": 40
 }
 ```
+Columns whose blanks are kept on purpose get a step with `"old_value": "Missing values kept"`, `"new_value": "kept empty"` and `"strategy": "keep"`. The result's `null_handling` maps each column with blanks to its decision.
+
+### Human Review
+The Review Agent re-derives the same decisions from the raw file. For each column it reports, the issue carries a
+`recommendation` (`summary`, `reason`) and the fix matching the policy is marked `recommended` and listed first.
+Blanks that carry meaning, and values recomputed exactly from a formula, are not reported. The data editor adds two
+fills: `derived` (compute from a formula) and `interpolate` (straight line between the readings before and after a
+gap, in date order and per entity; gaps at the edges stay empty).
