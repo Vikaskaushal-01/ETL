@@ -20,7 +20,7 @@ import numpy as np
 import pandas as pd
 
 from agents.transformation_agent.transformation_agent import is_date_column_name, parse_dates, standardize_column_name
-from backend.utils import pii
+from backend.utils import null_policy, pii
 from backend.utils.data_editor import describe_filter, reason_filter
 from backend.utils.file_utils import read_dataset
 from backend.utils.text import plural, verb
@@ -67,7 +67,7 @@ VOLUME_MIN_PREVIOUS_ROWS = 20
 VOLUME_DROP_HIGH = 0.5
 VOLUME_DROP_MEDIUM = 0.75
 VOLUME_GROWTH = 3.0
-NULL_TOKENS = {"", "nan", "none", "null", "n/a", "na", "-"}
+NULL_TOKENS = null_policy.NULL_TOKENS
 POSITIVE_NAME_TOKENS = ("price", "amount", "quantity", "qty", "total", "cost", "revenue", "age")
 
 # Known failure messages and what they mean for the person fixing the file
