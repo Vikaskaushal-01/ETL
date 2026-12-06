@@ -857,9 +857,11 @@ class DataRepairModel:
 
     def _impute(self, cols: list):
         work = self._work
+        # Columns whose blanks carry meaning (missing-value policy: readings not taken, events not happened yet)
+        keep = set(self._ctx.get("keep_missing") or ())
         order = sorted(cols, key=lambda c: -(self.predictors.get(c, {}).get("quality", -1.0)))
         for c in order:
-            if c == self.primary_key:
+            if c == self.primary_key or c in keep:
                 continue
             rows = [i for i in self._rows() if F.is_null(work.at[i, c])]
             if not rows:
