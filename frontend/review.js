@@ -166,6 +166,42 @@ window.processReviewItem = function(batchId) {
     window.activateView('pipeline-monitor-page');
 };
 
+// Accepts the AI's hints for each file (the fixes are applied to the uploaded file) and processes it,
+// so the pipeline cleans the fixed file; each run closes its review when it finishes
+window.acceptHintsAndProcess = async function(batchIds) {
+    if (reviewState.busy) return;
+    const items = batchIds.map(id => reviewState.items.find(i => i.batch_id === id)
+        || (editorState.item?.batch_id === id ? editorState.item : null)).filter(i => i && i.raw_file && i.run_status !== 'Running');
+    if (!items.length) return;
+    reviewState.busy = true;
+    renderReviewToolbar();
+    let queued = 0;
+    const failed = [];
+    for (const item of items) {
+        try {
+            if ((item.hints || []).length && item.editable) {
+                const res = await fetchJson(`/api/v1/review/${encodeURIComponent(item.batch_id)}/accept-hints`, { method: 'POST' });
+                if (res.skipped.length) showToast('info', `${item.filename}: ${plural(res.skipped.length, 'hint')} no longer applied.`);
+            }
+            enqueueJob({ kind: 'rerun', rawFile: item.raw_file, batchId: item.batch_id, label: item.filename, reviewed: true, focusOnStart: items.length === 1 });
+            item.run_status = 'Running';
+            reviewState.selected.delete(item.batch_id);
+            queued++;
+        } catch (e) {
+            failed.push(`${item.filename}: ${e.message}`);
+        }
+    }
+    reviewState.busy = false;
+    renderReviewList();
+    if (failed.length) showToast('error', failed.join(' '));
+    if (queued) {
+        showToast('success', queued === 1
+            ? `Hints accepted. Processing ${items[0].filename}; it leaves Human Review when the run finishes.`
+            : `Hints accepted for ${queued} files. They are being processed and leave Human Review when their runs finish.`);
+        window.activateView('pipeline-monitor-page');
+    }
+};
+
 document.addEventListener('DOMContentLoaded', () => {
     window.addEventListener('controlai_login_success', () => window.loadDashboardReview());
     window.loadDashboardReview();
