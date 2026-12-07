@@ -7060,6 +7060,18 @@ tr.row-selected td {
     margin-left: auto;
 }
 
+.review-hints {
+    list-style: none;
+    margin: 10px 0 0;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    border-radius: var(--radius-md);
+    background: var(--color-blue-soft);
+    font-size: 11.5px;
+}
+
 .review-card-head {
     display: flex;
     justify-content: space-between;
