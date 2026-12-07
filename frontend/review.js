@@ -256,6 +256,9 @@ document.addEventListener('DOMContentLoaded', () => {
             reviewState.search = e.target.value;
             renderReviewList();
         });
+        bar.querySelector('[data-bulk="accept"]').addEventListener('click', () => window.acceptHintsAndProcess([...reviewState.selected]));
+        bar.querySelector('[data-bulk="process"]').addEventListener('click', processSelectedReviewItems);
+        bar.querySelector('[data-bulk="dismiss"]').addEventListener('click', dismissSelectedReviewItems);
     }
 
     window.addEventListener('controlai_login_success', () => window.loadDashboardReview());
