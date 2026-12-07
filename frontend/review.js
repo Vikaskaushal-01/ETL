@@ -5,6 +5,9 @@
 
 const reviewState = {
     items: [],
+    selected: new Set(), // batch ids ticked for a bulk action
+    search: '',
+    busy: false,
     highlight: null // batch id to scroll to after loading
 };
 
