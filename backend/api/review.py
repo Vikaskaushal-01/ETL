@@ -405,6 +405,39 @@ def edit_review_data(batch_id: str, req: DataEditRequest, db: Session = Depends(
     return {"version": data_editor.file_version(path), "total": len(df), "changes": summaries, "edits": edits}
 
 
+@router.post("/{batch_id}/accept-hints")
+def accept_review_hints(batch_id: str, db: Session = Depends(get_db), x_user_email: Optional[str] = Header(None)):
+    """
+    Applies every fix the AI recommends to the uploaded file (a copy of the original is kept) and records
+    them; the reviewer then processes the file so the pipeline cleans it. A hint that no longer applies
+    (its column was removed by an earlier one) is skipped and reported.
+    """
+    item, upload, path = _editable(db, batch_id, x_user_email)
+    _refuse_while_running(db, batch_id)
+    hints = _hints(_load_json(item.issues_json))
+    applied, skipped = [], []
+    if hints:
+        df = _load(path)
+        for hint in hints:
+            try:
+                df, summaries = data_editor.apply_ops(df, [json.loads(json.dumps(hint["op"]))])
+                applied.extend(summaries)
+            except (data_editor.EditError, KeyError, TypeError, ValueError) as e:
+                skipped.append(f"{hint['label']}: {e}")
+        if applied:
+            original = _original_path(upload.uploaded_by, batch_id, upload.filename)
+            if not os.path.isfile(original):
+                shutil.copy2(path, original)
+            data_editor.save(df, path)
+    edits = _load_json(item.edits_json)
+    if applied:
+        edits.append({"at": datetime.utcnow().isoformat(), "by": x_user_email, "changes": applied, "hints": True})
+        item.edits_json = json.dumps(edits)
+        db.commit()
+        logger.info(f"{x_user_email} accepted the AI hints for {upload.filename} ({batch_id}): {'; '.join(applied)}")
+    return {"applied": applied, "skipped": skipped, "version": data_editor.file_version(path), "edits": edits}
+
+
 @router.post("/{batch_id}/data/revert")
 def revert_review_data(batch_id: str, db: Session = Depends(get_db), x_user_email: Optional[str] = Header(None)):
     """Puts the file back as it was uploaded, before any edit."""
