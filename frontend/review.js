@@ -85,6 +85,7 @@ function renderReviewToolbar() {
 function renderReviewList() {
     const list = document.getElementById('review-list');
     if (!list) return;
+    renderReviewToolbar();
     if (!reviewState.items.length) {
         list.innerHTML = '<div class="dash-panel sheet-empty"><i class="fa-solid fa-circle-check"></i><p>No crucial files right now. Every processed file is fine as it is.</p></div>';
         return;
