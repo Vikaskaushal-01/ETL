@@ -52,6 +52,7 @@ function reviewCardHtml(item) {
                 <div class="review-card-actions">
                     ${running ? '<span class="review-pill high"><i class="fa-solid fa-spinner fa-spin"></i> Processing</span>' : `
                         ${item.editable ? `<button class="btn-refresh review-fix-btn" onclick="openDataEditor('${id}')" title="Look at the data and choose the fixes yourself"><i class="fa-solid fa-wand-magic-sparkles"></i> Fix data</button>` : ''}
+                        ${item.editable && item.raw_file && hints.length ? `<button class="btn-primary-glow review-accept-btn" onclick="acceptHintsAndProcess(['${id}'])" title="Apply the AI's hints, then run the pipeline so the file is cleaned"><i class="fa-solid fa-lightbulb"></i> Accept hints &amp; process</button>` : ''}
                         ${item.raw_file ? `<button class="btn-primary-glow review-process-btn" onclick="processReviewItem('${id}')" title="Run the pipeline on this file and close its review"><i class="fa-solid fa-play"></i> Process file</button>` : ''}`}
                 </div>
             </header>
