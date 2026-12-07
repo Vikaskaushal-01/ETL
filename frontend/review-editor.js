@@ -25,6 +25,7 @@ window.openDataEditor = async function(batchId) {
         showToast('error', e.message);
         return;
     }
+    document.getElementById('btn-editor-accept').hidden = !(editorState.item.hints || []).length;
     renderEditorIssues();
     await loadEditorData();
 };
