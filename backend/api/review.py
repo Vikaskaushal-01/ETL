@@ -63,6 +63,24 @@ def _previous_profile(db: Session, upload: Optional[RawUpload]) -> Optional[dict
     return None
 
 
+def _accepted_problems(db: Session, upload: Optional[RawUpload]) -> set:
+    """
+    (code, column) of the problems a person already accepted for earlier uploads of the same file: items
+    they dismissed, or processed as they were without fixing anything.
+    """
+    if not upload or not upload.filename:
+        return set()
+    earlier = (db.query(ReviewItem)
+               .filter(ReviewItem.filename == upload.filename, ReviewItem.user_email == upload.uploaded_by,
+                       ReviewItem.batch_id != upload.batch_id, ReviewItem.status.in_(("dismissed", "resolved")))
+               .order_by(ReviewItem.updated_at.desc()).limit(20).all())
+    accepted = set()
+    for item in earlier:
+        if item.status == "resolved" and (item.resolved_by in (None, "Review Agent") or _load_json(item.edits_json)):
+            continue
+        accepted.update((i.get("code"), i.get("column")) for i in _load_json(item.issues_json))
+    return accepted
+
 def review_run(batch_id: str, raw_path: Optional[str], final_state: Optional[dict] = None, error: Optional[str] = None) -> Optional[dict]:
     """
     Runs the Review Agent on a finished (or crashed) run and records the result in the run state, so
