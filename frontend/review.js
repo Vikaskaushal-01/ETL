@@ -90,7 +90,9 @@ function renderReviewList() {
         list.innerHTML = '<div class="dash-panel sheet-empty"><i class="fa-solid fa-circle-check"></i><p>No crucial files right now. Every processed file is fine as it is.</p></div>';
         return;
     }
-    list.innerHTML = reviewState.items.map(reviewCardHtml).join('');
+    const items = filteredReviewItems();
+    list.innerHTML = items.length ? items.map(reviewCardHtml).join('')
+        : '<p class="text-secondary">No file matches your search.</p>';
     if (reviewState.highlight) {
         list.querySelector(`[data-review-card="${CSS.escape(reviewState.highlight)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         reviewState.highlight = null;
