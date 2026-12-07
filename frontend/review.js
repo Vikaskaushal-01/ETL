@@ -39,6 +39,7 @@ function reviewCardHtml(item) {
             <header class="review-card-head">
                 <div class="review-card-title">
                     <div class="review-card-name">
+                        <input type="checkbox" class="review-select" data-review-select="${id}" ${reviewState.selected.has(item.batch_id) ? 'checked' : ''} ${running ? 'disabled' : ''} aria-label="Select ${escapeHtml(item.filename || item.batch_id)}">
                         ${reviewKindPill(item)}
                         <strong class="run-name">${escapeHtml(item.filename || item.batch_id)}</strong>
                     </div>
