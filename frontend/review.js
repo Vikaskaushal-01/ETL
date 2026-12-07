@@ -55,6 +55,7 @@ function reviewCardHtml(item) {
                 </div>
             </header>
             <ul class="review-crucial">${issues.map(i => `<li><span class="sev-tag ${escapeHtml(i.severity)}">${REVIEW_SEVERITY_LABELS[i.severity] || escapeHtml(i.severity)}</span> ${escapeHtml(i.title)}</li>`).join('')}</ul>
+            ${hints.length ? `<ul class="review-hints">${hints.map(h => `<li title="${escapeHtml(h.issue || '')}"><i class="fa-solid fa-lightbulb"></i> ${escapeHtml(h.label)}</li>`).join('')}</ul>` : ''}
         </article>`;
 }
 
