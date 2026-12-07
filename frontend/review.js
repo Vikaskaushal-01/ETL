@@ -234,6 +234,15 @@ async function dismissSelectedReviewItems() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+    const list = document.getElementById('review-list');
+    list?.addEventListener('change', (e) => {
+        const box = e.target.closest('[data-review-select]');
+        if (!box) return;
+        const id = box.dataset.reviewSelect;
+        if (box.checked) reviewState.selected.add(id); else reviewState.selected.delete(id);
+        box.closest('.review-card')?.classList.toggle('is-selected', box.checked);
+        renderReviewToolbar();
+    });
     window.addEventListener('controlai_login_success', () => window.loadDashboardReview());
     window.loadDashboardReview();
     setInterval(() => window.loadDashboardReview(), 60000);
