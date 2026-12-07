@@ -7072,6 +7072,11 @@ tr.row-selected td {
     font-size: 11.5px;
 }
 
+.review-hints i {
+    margin-right: 4px;
+    color: var(--color-blue);
+}
+
 .review-card-head {
     display: flex;
     justify-content: space-between;
