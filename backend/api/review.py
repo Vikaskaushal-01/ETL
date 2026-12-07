@@ -130,6 +130,7 @@ def review_run(batch_id: str, raw_path: Optional[str], final_state: Optional[dic
             ml_repair=final_state.get("ml_repair") or state.get("ml_repair"),
         )
         review["checked_at"] = datetime.utcnow().isoformat()
+        _skip_accepted_problems(db, upload, review)
 
         item = db.query(ReviewItem).filter(ReviewItem.batch_id == batch_id).first()
         # Edits made in the data editor before this run are written to its process log
