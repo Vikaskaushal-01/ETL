@@ -32,6 +32,7 @@ function reviewCardHtml(item) {
     const id = escapeHtml(item.batch_id);
     const running = item.run_status === 'Running';
     const issues = crucialIssues(item);
+    const hints = item.hints || [];
     const fixable = item.issues.filter(i => (i.fixes || []).length).length;
     return `
         <article class="review-card kind-${escapeHtml(item.kind)} ${reviewState.highlight === item.batch_id ? 'is-highlighted' : ''}" data-review-card="${id}">
@@ -42,7 +43,7 @@ function reviewCardHtml(item) {
                         <strong class="run-name">${escapeHtml(item.filename || item.batch_id)}</strong>
                     </div>
                     <div class="review-card-meta text-secondary">
-                        <span>${plural(issues.length, 'crucial problem')}${fixable ? ` &middot; ${fixable} with AI fixes` : ''}</span>
+                        <span>${plural(issues.length, 'crucial problem')}${hints.length ? ` &middot; ${plural(hints.length, 'AI hint')}` : (fixable ? ` &middot; ${fixable} with AI fixes` : '')}</span>
                         <span title="${fmtDateTime(item.flagged_at)}">Flagged ${fmtShortDateTime(item.flagged_at)}</span>
                         ${item.edits.length ? `<span><i class="fa-solid fa-pen-to-square"></i> Fixed ${item.edits.length === 1 ? 'once' : `${item.edits.length} times`}</span>` : ''}
                     </div>
