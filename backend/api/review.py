@@ -219,6 +219,7 @@ def _hints(issues: list) -> list:
 
 def _serialize(item: ReviewItem, run_status: Optional[str], uploaded_at, raw_file: Optional[str]) -> dict:
     flagged_at = item.updated_at or item.created_at
+    issues = _load_json(item.issues_json)
     return {
         "batch_id": item.batch_id,
         "filename": item.filename,
@@ -227,7 +228,8 @@ def _serialize(item: ReviewItem, run_status: Optional[str], uploaded_at, raw_fil
         "kind": item.kind,
         "severity": item.severity,
         "issue_count": item.issue_count,
-        "issues": _load_json(item.issues_json),
+        "issues": issues,
+        "hints": [{"label": h["label"], "issue": h["issue"]} for h in _hints(issues)],
         "edits": _load_json(item.edits_json),
         "note": item.note,
         "resolved_by": item.resolved_by,
