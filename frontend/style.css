@@ -7048,6 +7048,18 @@ tr.row-selected td {
     accent-color: var(--color-blue);
 }
 
+.review-search {
+    flex: 1 1 200px;
+    min-width: 0;
+}
+
+.review-bulk-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-left: auto;
+}
+
 .review-card-head {
     display: flex;
     justify-content: space-between;
