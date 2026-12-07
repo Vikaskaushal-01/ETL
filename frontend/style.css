@@ -7006,6 +7006,18 @@ tr.row-selected td {
     border-color: var(--color-blue-border);
 }
 
+.review-card.is-selected {
+    border-color: var(--color-blue-border);
+    background: var(--color-blue-soft);
+}
+
+.review-select {
+    width: 16px;
+    height: 16px;
+    cursor: pointer;
+    accent-color: var(--color-blue);
+}
+
 .review-card-head {
     display: flex;
     justify-content: space-between;
