@@ -476,6 +476,11 @@
                         <div class="review-toolbar" id="review-toolbar" hidden>
                             <label class="review-select-all"><input type="checkbox" id="review-select-all"> <span id="review-selected-count"></span></label>
                             <input type="search" class="page-input review-search" id="review-search" placeholder="Search files or problems" aria-label="Search the review queue">
+                            <div class="review-bulk-actions">
+                                <button class="btn-primary-glow" data-bulk="accept" disabled title="Apply the AI's hints to every selected file, then process them so they are cleaned"><i class="fa-solid fa-lightbulb"></i> Accept hints &amp; process</button>
+                                <button class="btn-refresh" data-bulk="process" disabled title="Process the selected files as they are"><i class="fa-solid fa-play"></i> Process</button>
+                                <button class="btn-refresh" data-bulk="dismiss" disabled title="Accept the selected files' data as it is and remove them from the queue"><i class="fa-solid fa-eye-slash"></i> Dismiss</button>
+                            </div>
                         </div>
                         <div class="review-list" id="review-list">
                             <p class="text-secondary">Loading the review queue...</p>
