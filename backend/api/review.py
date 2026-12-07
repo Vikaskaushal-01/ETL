@@ -81,6 +81,22 @@ def _accepted_problems(db: Session, upload: Optional[RawUpload]) -> set:
         accepted.update((i.get("code"), i.get("column")) for i in _load_json(item.issues_json))
     return accepted
 
+
+def _skip_accepted_problems(db: Session, upload: Optional[RawUpload], review: dict):
+    """
+    Only files that still need a person go to Human Review: a high problem already accepted for this file
+    stays in the process log as a note. Critical problems (the file was not processed) always go.
+    """
+    accepted = _accepted_problems(db, upload)
+    if not accepted:
+        return
+    for issue in review["issues"]:
+        if issue["severity"] == "high" and (issue.get("code"), issue.get("column")) in accepted:
+            issue["accepted_before"] = True
+    if review["kind"] == "needs_decision" and all(i.get("accepted_before") for i in review["issues"] if i["severity"] == "high"):
+        review["required"], review["kind"] = False, "clear"
+
+
 def review_run(batch_id: str, raw_path: Optional[str], final_state: Optional[dict] = None, error: Optional[str] = None) -> Optional[dict]:
     """
     Runs the Review Agent on a finished (or crashed) run and records the result in the run state, so
