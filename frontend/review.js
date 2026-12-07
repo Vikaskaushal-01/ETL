@@ -203,6 +203,18 @@ window.acceptHintsAndProcess = async function(batchIds) {
     }
 };
 
+// Processes the ticked files as they are, without applying the hints
+function processSelectedReviewItems() {
+    const items = reviewState.items.filter(i => reviewState.selected.has(i.batch_id) && i.raw_file && i.run_status !== 'Running');
+    if (!items.length) return;
+    for (const item of items) {
+        enqueueJob({ kind: 'rerun', rawFile: item.raw_file, batchId: item.batch_id, label: item.filename, reviewed: true });
+        reviewState.selected.delete(item.batch_id);
+    }
+    showToast('info', `Processing ${plural(items.length, 'file')}. Each leaves Human Review when its run finishes.`);
+    window.activateView('pipeline-monitor-page');
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     window.addEventListener('controlai_login_success', () => window.loadDashboardReview());
     window.loadDashboardReview();
