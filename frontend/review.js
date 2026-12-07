@@ -215,6 +215,24 @@ function processSelectedReviewItems() {
     window.activateView('pipeline-monitor-page');
 }
 
+// Accepts the ticked files' data as it is: they leave the queue without being processed again
+async function dismissSelectedReviewItems() {
+    const ids = [...reviewState.selected];
+    if (!ids.length || !confirmAction(`Accept ${plural(ids.length, 'file')} as ${ids.length === 1 ? 'it is' : 'they are'} and remove ${ids.length === 1 ? 'it' : 'them'} from Human Review?`)) return;
+    reviewState.busy = true;
+    renderReviewToolbar();
+    const results = await Promise.allSettled(ids.map(id => fetchJson(`/api/v1/review/${encodeURIComponent(id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'dismiss' })
+    })));
+    reviewState.busy = false;
+    reviewState.selected.clear();
+    const failed = results.filter(r => r.status === 'rejected').length;
+    showToast(failed ? 'error' : 'success', failed ? `${plural(failed, 'file')} could not be dismissed.` : `${plural(ids.length, 'file')} accepted as ${ids.length === 1 ? 'it is' : 'they are'}.`);
+    window.loadReviewView();
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     window.addEventListener('controlai_login_success', () => window.loadDashboardReview());
     window.loadDashboardReview();
