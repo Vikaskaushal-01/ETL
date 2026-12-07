@@ -1,6 +1,7 @@
 // Human Review: only the files whose problems change what the data says (the Review Agent sends a
 // file here when it finds a critical or high problem). The page lists those files and offers two
-// things: fix the data with the AI's suggested fixes, and process the file once it is fixed.
+// things: accept the AI's hints (the fixes are applied and the file is processed and cleaned), or fix the
+// data by hand and process it. Several files can be ticked and handled together.
 
 const reviewState = {
     items: [],
