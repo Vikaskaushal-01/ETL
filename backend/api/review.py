@@ -197,6 +197,26 @@ def review_run(batch_id: str, raw_path: Optional[str], final_state: Optional[dic
     return review
 
 
+def _hints(issues: list) -> list:
+    """
+    The AI's recommended fix for each problem that has one and needs no typed value, in the order they are
+    safe to apply: fills and masks first, then row deletions, then removed columns. One fill per column.
+    """
+    hints, filled = [], set()
+    for issue in issues:
+        fix = next((f for f in issue.get("fixes") or [] if f.get("recommended") and not f.get("needs")), None)
+        if not fix:
+            continue
+        op = fix["op"]
+        if op.get("op") == "fill_missing":
+            if op.get("column") in filled:
+                continue
+            filled.add(op.get("column"))
+        hints.append({"label": fix["label"], "op": op, "issue": issue.get("title")})
+    rank = {"delete_matching": 1, "drop_column": 2}
+    return sorted(hints, key=lambda h: rank.get(h["op"].get("op"), 0))
+
+
 def _serialize(item: ReviewItem, run_status: Optional[str], uploaded_at, raw_file: Optional[str]) -> dict:
     flagged_at = item.updated_at or item.created_at
     return {
