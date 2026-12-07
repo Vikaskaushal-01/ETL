@@ -24,7 +24,7 @@ function reviewKindPill(item) {
 // The problems that made the file crucial, or every problem when none is critical or high; problems
 // already accepted for an earlier upload of the file are left to the process log
 function crucialIssues(item) {
-    const crucial = item.issues.filter(i => i.severity === 'critical' || i.severity === 'high');
+    const crucial = item.issues.filter(i => (i.severity === 'critical' || i.severity === 'high') && !i.accepted_before);
     return crucial.length ? crucial : item.issues;
 }
 
