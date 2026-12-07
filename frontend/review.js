@@ -35,7 +35,7 @@ function reviewCardHtml(item) {
     const hints = item.hints || [];
     const fixable = item.issues.filter(i => (i.fixes || []).length).length;
     return `
-        <article class="review-card kind-${escapeHtml(item.kind)} ${reviewState.highlight === item.batch_id ? 'is-highlighted' : ''}" data-review-card="${id}">
+        <article class="review-card kind-${escapeHtml(item.kind)} ${reviewState.highlight === item.batch_id ? 'is-highlighted' : ''} ${reviewState.selected.has(item.batch_id) ? 'is-selected' : ''}" data-review-card="${id}">
             <header class="review-card-head">
                 <div class="review-card-title">
                     <div class="review-card-name">
