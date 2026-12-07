@@ -7018,6 +7018,18 @@ tr.row-selected td {
     accent-color: var(--color-blue);
 }
 
+.review-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 14px;
+    margin-bottom: 14px;
+    padding: 10px 14px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+}
+
 .review-card-head {
     display: flex;
     justify-content: space-between;
