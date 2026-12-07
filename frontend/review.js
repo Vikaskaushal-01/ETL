@@ -60,6 +60,12 @@ function reviewCardHtml(item) {
         </article>`;
 }
 
+function filteredReviewItems() {
+    const q = reviewState.search.trim().toLowerCase();
+    return q ? reviewState.items.filter(i => (i.filename || i.batch_id).toLowerCase().includes(q)
+        || i.issues.some(x => (x.title || '').toLowerCase().includes(q))) : reviewState.items;
+}
+
 function renderReviewList() {
     const list = document.getElementById('review-list');
     if (!list) return;
