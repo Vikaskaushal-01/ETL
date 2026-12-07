@@ -243,6 +243,21 @@ document.addEventListener('DOMContentLoaded', () => {
         box.closest('.review-card')?.classList.toggle('is-selected', box.checked);
         renderReviewToolbar();
     });
+    const bar = document.getElementById('review-toolbar');
+    if (bar) {
+        bar.querySelector('#review-select-all').addEventListener('change', (e) => {
+            for (const item of filteredReviewItems()) {
+                if (item.run_status === 'Running') continue;
+                if (e.target.checked) reviewState.selected.add(item.batch_id); else reviewState.selected.delete(item.batch_id);
+            }
+            renderReviewList();
+        });
+        bar.querySelector('#review-search').addEventListener('input', (e) => {
+            reviewState.search = e.target.value;
+            renderReviewList();
+        });
+    }
+
     window.addEventListener('controlai_login_success', () => window.loadDashboardReview());
     window.loadDashboardReview();
     setInterval(() => window.loadDashboardReview(), 60000);
