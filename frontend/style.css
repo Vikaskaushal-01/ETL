@@ -7042,6 +7042,12 @@ tr.row-selected td {
     cursor: pointer;
 }
 
+.review-select-all input {
+    width: 16px;
+    height: 16px;
+    accent-color: var(--color-blue);
+}
+
 .review-card-head {
     display: flex;
     justify-content: space-between;
