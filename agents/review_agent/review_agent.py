@@ -730,7 +730,9 @@ class ReviewAgent:
                          else f"'{col}' contains {what} in {plural(found['count'], 'value')}")
                 examples = f" (e.g. {', '.join(found['examples'])})" if found["examples"] else ""
                 kept = {"email": " (keep the first letter and the domain)", "ip": " (keep the network part)", "secret": ""}.get(kind, " (keep the last 4 characters)")
-                fixes = [_fix(f"Mask the {what}{kept}", {"op": "mask_values", "column": col, "pii": kind}),
+                # Masking is the hint for sensitive values: the outputs stop exposing them and the rows stay
+                fixes = [_fix(f"Mask the {what}{kept}", {"op": "mask_values", "column": col, "pii": kind},
+                              recommended=pii.is_sensitive(kind)),
                          _fix("Replace them with stable pseudonyms", {"op": "pseudonymize_values", "column": col, "pii": kind})]
                 if found["whole_values"]:
                     fixes.append(_fix(f"Remove column '{col}'", {"op": "drop_column", "column": col}))
