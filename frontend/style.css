@@ -7030,6 +7030,18 @@ tr.row-selected td {
     background: var(--surface);
 }
 
+.review-toolbar[hidden] {
+    display: none;
+}
+
+.review-select-all {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    cursor: pointer;
+}
+
 .review-card-head {
     display: flex;
     justify-content: space-between;
