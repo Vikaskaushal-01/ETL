@@ -211,6 +211,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     document.getElementById('btn-editor-back').addEventListener('click', () => window.activateView('review-view'));
     document.getElementById('btn-editor-process').addEventListener('click', () => window.processReviewItem(editorState.batchId));
+    document.getElementById('btn-editor-accept').addEventListener('click', () => window.acceptHintsAndProcess([editorState.batchId]));
     document.getElementById('btn-editor-revert').addEventListener('click', async () => {
         if (!confirmAction('Undo every fix and restore the file as it was uploaded?')) return;
         try {
