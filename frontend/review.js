@@ -66,6 +66,22 @@ function filteredReviewItems() {
         || i.issues.some(x => (x.title || '').toLowerCase().includes(q))) : reviewState.items;
 }
 
+// Select all, search, and the bulk actions for the ticked files
+function renderReviewToolbar() {
+    const bar = document.getElementById('review-toolbar');
+    if (!bar) return;
+    const ids = new Set(reviewState.items.map(i => i.batch_id));
+    for (const id of [...reviewState.selected]) if (!ids.has(id)) reviewState.selected.delete(id);
+    bar.hidden = !reviewState.items.length;
+    const shown = filteredReviewItems().filter(i => i.run_status !== 'Running');
+    const n = reviewState.selected.size;
+    const all = bar.querySelector('#review-select-all');
+    all.checked = shown.length > 0 && shown.every(i => reviewState.selected.has(i.batch_id));
+    all.indeterminate = n > 0 && !all.checked;
+    bar.querySelector('#review-selected-count').textContent = n ? `${n} selected` : `${plural(reviewState.items.length, 'file')}`;
+    for (const btn of bar.querySelectorAll('[data-bulk]')) btn.disabled = !n || reviewState.busy;
+}
+
 function renderReviewList() {
     const list = document.getElementById('review-list');
     if (!list) return;
