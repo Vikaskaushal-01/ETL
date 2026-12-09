@@ -493,7 +493,6 @@ window.openRunDetails = async function(batchId, initialTab) {
 
     const cs = (d.contracts && d.contracts.summary) || {};
     const contractIssues = (cs.warned || 0) + (cs.dropped || 0) + (cs.failed || 0);
-    const repairCounts = (d.repairs && d.repairs.counts) || {};
     const cdcSummary = (d.cdc && d.cdc.summary) || {};
     const cdcChanged = (cdcSummary.inserted || 0) + (cdcSummary.updated || 0);
     const tab = (name, label, count) =>
@@ -502,16 +501,14 @@ window.openRunDetails = async function(batchId, initialTab) {
         ${chips}
         ${actions}
         <div class="segmented sheet-tabs" role="tablist">
-            ${tab('overview', 'Overview')}${tab('changes', 'Changes', d.transformations.length)}${tab('rejected', 'Rejected rows', d.rejected.count)}${tab('causes', 'Root causes', d.root_causes.length)}${tab('repairs', 'Repairs', repairCounts.active)}${tab('contracts', 'Contracts', contractIssues)}${tab('cdc', 'Load diff', cdcChanged)}${tab('drift', 'Drift')}${tab('lineage', 'Lineage')}
+            ${tab('overview', 'Overview')}${tab('changes', 'Changes', d.transformations.length)}${tab('rejected', 'Rejected rows', d.rejected.count)}${tab('causes', 'Root causes', d.root_causes.length)}${tab('contracts', 'Contracts', contractIssues)}${tab('cdc', 'Load diff', cdcChanged)}${tab('lineage', 'Lineage')}
         </div>
         <div data-sheet-pane="overview">${overview}</div>
         <div data-sheet-pane="changes" hidden>${changes}</div>
         <div data-sheet-pane="rejected" hidden>${rejected}</div>
         <div data-sheet-pane="causes" hidden>${causes}</div>
-        <div data-sheet-pane="repairs" class="repairs-pane" data-batch="${escapeHtml(batchId)}" hidden></div>
         <div data-sheet-pane="contracts" hidden>${contractResultsHtml(d.contracts)}</div>
         <div data-sheet-pane="cdc" hidden>${window.cdcPaneHtml ? window.cdcPaneHtml(d.cdc) : ''}</div>
-        <div data-sheet-pane="drift" class="drift-pane" data-batch="${escapeHtml(batchId)}" hidden></div>
         <div data-sheet-pane="lineage" class="lineage-pane" data-batch="${escapeHtml(batchId)}" hidden></div>`);
     if (initialTab) document.querySelector(`#sheet-body [data-sheet-tab="${initialTab}"]`)?.click();
 };
@@ -537,7 +534,6 @@ window.openShortcuts = function() {
         ['G', 'S', 'Go to Schedules'],
         ['G', 'R', 'Go to Human Review'],
         ['G', 'Q', 'Go to Data Quality'],
-        ['G', 'M', 'Go to ML Models'],
         ['N', null, 'New pipeline run (pick files)'],
         ['T', null, 'Toggle light / dark theme'],
         ['Esc', null, 'Close dialogs and panels']
@@ -565,14 +561,6 @@ document.addEventListener('DOMContentLoaded', () => {
         if (name === 'lineage') {
             const pane = document.querySelector('#sheet-body [data-sheet-pane="lineage"]');
             if (pane && window.loadLineagePane) window.loadLineagePane(pane.dataset.batch, pane);
-        }
-        if (name === 'drift') {
-            const pane = document.querySelector('#sheet-body [data-sheet-pane="drift"]');
-            if (pane && window.loadDriftPane) window.loadDriftPane(pane.dataset.batch, pane);
-        }
-        if (name === 'repairs') {
-            const pane = document.querySelector('#sheet-body [data-sheet-pane="repairs"]');
-            if (pane && window.loadRepairsPane) window.loadRepairsPane(pane.dataset.batch, pane);
         }
     });
 

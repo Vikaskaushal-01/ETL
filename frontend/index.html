@@ -208,7 +208,6 @@
                     <button class="app-nav-item" id="nav-tasks" title="Task Center"><i class="fa-solid fa-layer-group"></i><span class="app-nav-label">Task Center</span></button>
                     <button class="app-nav-item" id="nav-schedules" data-view="schedules-view"><i class="fa-solid fa-calendar-check"></i><span class="app-nav-label">Schedules</span></button>
                     <button class="app-nav-item" id="nav-quality" data-view="quality-view" title="Data contracts, anomalies and freshness"><i class="fa-solid fa-shield-halved"></i><span class="app-nav-label">Data Quality</span><span class="nav-count" id="nav-quality-count" hidden></span></button>
-                    <button class="app-nav-item" id="nav-ml" data-view="ml-view" title="Trained data-repair models"><i class="fa-solid fa-brain"></i><span class="app-nav-label">ML Models</span><span class="nav-badge-new">ML</span></button>
                     <button class="app-nav-item" id="nav-review" data-view="review-view" title="Files that need a human decision"><i class="fa-solid fa-user-shield"></i><span class="app-nav-label">Human Review</span><span class="nav-count" id="nav-review-count" hidden></span></button>
                     <span class="app-sidebar-section-label">Insights</span>
                     <button class="app-nav-item" id="nav-history" data-view="history-view"><i class="fa-solid fa-clock-rotate-left"></i><span class="app-nav-label">History</span></button>
@@ -439,35 +438,6 @@
                             </div>
                             <div id="contracts-list" class="contracts-list"></div>
                         </div>
-                    </div>
-
-                    <!-- ML Models View: trained data-repair models, their versions and accuracy -->
-                    <div id="ml-view" class="app-view page-view">
-                        <section class="ml-hero">
-                            <div class="ml-hero-art" aria-hidden="true">
-                                <svg viewBox="0 0 220 120" class="ml-net">
-                                    <g class="ml-net-links">
-                                        <path d="M20 30 L80 20 M20 30 L80 60 M20 30 L80 100 M20 90 L80 20 M20 90 L80 60 M20 90 L80 100 M80 20 L140 40 M80 60 L140 40 M80 100 L140 40 M80 20 L140 80 M80 60 L140 80 M80 100 L140 80 M140 40 L200 60 M140 80 L200 60"/>
-                                    </g>
-                                    <g class="ml-net-nodes">
-                                        <circle cx="20" cy="30" r="6"/><circle cx="20" cy="90" r="6"/>
-                                        <circle cx="80" cy="20" r="6"/><circle cx="80" cy="60" r="6"/><circle cx="80" cy="100" r="6"/>
-                                        <circle cx="140" cy="40" r="6"/><circle cx="140" cy="80" r="6"/>
-                                        <circle cx="200" cy="60" r="8" class="ml-net-out"/>
-                                    </g>
-                                </svg>
-                            </div>
-                            <div class="ml-hero-text">
-                                <h2>Trained data-repair models</h2>
-                                <p class="text-secondary">One scikit-learn model per dataset learns what clean rows look like (types, formats, vocabularies, relations between columns) and repairs the rows that do not fit, so they are stored instead of rejected. No LLM is involved; every fix is logged and can be undone.</p>
-                                <div class="ml-hero-stats" id="ml-hero-stats"></div>
-                            </div>
-                            <div class="ml-hero-actions">
-                                <button class="btn-primary-glow" id="btn-ml-train-all"><i class="fa-solid fa-graduation-cap"></i> Retrain all</button>
-                                <button class="btn-refresh-table" id="btn-ml-refresh"><i class="fa-solid fa-rotate-right"></i> Refresh</button>
-                            </div>
-                        </section>
-                        <div class="ml-models" id="ml-models"></div>
                     </div>
 
                     <!-- Human Review View: runs the Review Agent handed to a person -->
@@ -897,7 +867,6 @@
                             <div class="progress-step-labels">
                                 <span id="label-step-intake" class="active">Read</span>
                                 <span id="label-step-transformation">Clean</span>
-                                <span id="label-step-ml_repair">Repair</span>
                                 <span id="label-step-storage">Stage</span>
                                 <span id="label-step-report">Report</span>
                                 <span id="label-step-pbi">Sync</span>
@@ -933,15 +902,6 @@
                                     <i class="fa-solid fa-wand-magic-sparkles"></i>
                                 </div>
                                 <div class="node-label-title">Data Cleanser</div>
-                                <div class="node-desc">Waiting</div>
-                            </div>
-
-                            <!-- ML Repair Node: the trained data-repair model -->
-                            <div class="monitor-node-card ml_repair-squircle waiting" id="mnode-ml_repair" title="Click to inspect the ML Data Repair model">
-                                <div class="node-squircle-icon ml">
-                                    <i class="fa-solid fa-brain"></i>
-                                </div>
-                                <div class="node-label-title">ML Repair</div>
                                 <div class="node-desc">Waiting</div>
                             </div>
 
@@ -1470,16 +1430,15 @@
     <!-- UI Notification System -->
     <div id="toast-container" class="toast-container"></div>
 
-    <script src="app.js?v=3.31"></script>
+    <script src="app.js?v=3.35"></script>
     <script src="views.js?v=3.3"></script>
-    <script src="jobs.js?v=3.31"></script>
-    <script src="ui.js?v=3.31"></script>
-    <script src="insights.js?v=3.32"></script>
+    <script src="jobs.js?v=3.32"></script>
+    <script src="ui.js?v=3.34"></script>
+    <script src="insights.js?v=3.34"></script>
     <script src="automation.js?v=3.3"></script>
-    <script src="review.js?v=3.3"></script>
+    <script src="review.js?v=3.4"></script>
     <script src="review-editor.js?v=3.3"></script>
-    <script src="quality.js?v=1.0"></script>
-    <script src="ml.js?v=1.1"></script>
-    <script src="advanced.js?v=1.1"></script>
+    <script src="quality.js?v=1.1"></script>
+    <script src="advanced.js?v=1.2"></script>
 </body>
 </html>
