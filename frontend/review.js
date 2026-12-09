@@ -100,8 +100,10 @@ function renderReviewList() {
     }
 }
 
-function updateReviewBadges(counts) {
-    for (const id of ['nav-review-count', 'dash-review-count']) {
+function updateReviewBadges(counts, items) {
+    // Sidebar: review items that arrived since the page was last opened; the dashboard panel keeps the full count
+    if (items) window.setNavBadge('nav-review', items.map(i => i.batch_id), { critical: counts.not_processed > 0 });
+    for (const id of ['dash-review-count']) {
         const el = document.getElementById(id);
         if (!el) continue;
         el.hidden = !counts.open;
@@ -116,7 +118,7 @@ window.loadReviewView = async function() {
     try {
         const data = await fetchJson('/api/v1/review?status=open');
         reviewState.items = data.items;
-        updateReviewBadges(data.counts);
+        updateReviewBadges(data.counts, data.items);
         renderReviewList();
     } catch (e) {
         if (list) list.innerHTML = `<p class="text-red">Failed to load the review queue: ${escapeHtml(e.message)}</p>`;
@@ -132,7 +134,7 @@ window.loadDashboardReview = async function() {
     } catch (e) {
         return;
     }
-    updateReviewBadges(data.counts);
+    updateReviewBadges(data.counts, data.items);
     const list = document.getElementById('dash-review-list');
     if (!list) return;
     if (!data.items.length) {

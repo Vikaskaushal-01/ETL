@@ -22,7 +22,7 @@
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Outfit:wght@300;400;500;600;700;800&family=Plus+Jakarta+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400;1,600&display=swap" rel="stylesheet">
     <!-- Chart.js -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-    <link rel="stylesheet" href="style.css?v=3.44">
+    <link rel="stylesheet" href="style.css?v=3.47">
 </head>
 <body>
 
@@ -203,6 +203,7 @@
                 <nav class="app-sidebar-nav">
                     <span class="app-sidebar-section-label">Workspace</span>
                     <button class="app-nav-item" id="nav-dashboard" data-view="dashboard-view"><i class="fa-solid fa-gauge-high"></i><span class="app-nav-label">Dashboard</span></button>
+                    <button class="app-nav-item" id="nav-cleaned" data-view="cleaned-view" title="Every file the pipeline has cleaned"><i class="fa-solid fa-broom"></i><span class="app-nav-label">Cleaned Files</span><span class="nav-count" id="nav-cleaned-count" hidden></span></button>
                     <button class="app-nav-item active" id="nav-pipeline" data-view="pipeline-monitor-page"><i class="fa-solid fa-diagram-project"></i><span class="app-nav-label">Pipeline</span></button>
                     <button class="app-nav-item" id="nav-ingestion"><i class="fa-solid fa-cloud-arrow-up"></i><span class="app-nav-label">Data Ingestion</span></button>
                     <button class="app-nav-item" id="nav-tasks" title="Task Center"><i class="fa-solid fa-layer-group"></i><span class="app-nav-label">Task Center</span></button>
@@ -322,6 +323,26 @@
                             <p class="text-secondary panel-hint review-panel-hint">Files with problems that change what the data says: not processed, bias risk, heavy filling, sensitive data or a changed layout. Open one to apply the AI's fixes and process it.</p>
                             <div class="review-mini-list" id="dash-review-list">
                                 <div class="skeleton-line"></div><div class="skeleton-line"></div>
+                            </div>
+                        </div>
+
+                        <div class="dash-panel dash-cleaned-panel" id="dash-cleaned-panel">
+                            <div class="dash-panel-head">
+                                <h3><i class="fa-solid fa-broom"></i> Cleaned Files</h3>
+                                <div class="dash-toolbar">
+                                    <div class="search-bar">
+                                        <i class="fa-solid fa-magnifying-glass"></i>
+                                        <input type="text" id="dash-cleaned-search" placeholder="Search cleaned files..." aria-label="Search cleaned files">
+                                    </div>
+                                    <button class="btn-refresh-table" data-quick="cleaned"><i class="fa-solid fa-arrow-right"></i> Open in Storage</button>
+                                </div>
+                            </div>
+                            <p class="text-secondary panel-hint">Every file the pipeline has cleaned, newest first. Each one is saved in several formats: download the one you need.</p>
+                            <div class="table-scroll dash-cleaned-scroll">
+                                <table class="data-table" id="dash-cleaned-table">
+                                    <thead><tr><th>File</th><th>Cleaned</th><th>Size</th><th>Download</th></tr></thead>
+                                    <tbody><tr><td colspan="4" class="text-center text-secondary">Loading cleaned files...</td></tr></tbody>
+                                </table>
                             </div>
                         </div>
 
@@ -573,6 +594,29 @@
                                     </div>
                                 </div>
                                 <pre class="log-viewer" id="log-viewer-content">No run selected.</pre>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Cleaned Files View: every cleaned file, with a download for each format it was saved in -->
+                    <div id="cleaned-view" class="app-view page-view">
+                        <div class="dash-panel dash-cleaned-panel">
+                            <div class="dash-panel-head">
+                                <h3><i class="fa-solid fa-broom"></i> Cleaned Files</h3>
+                                <div class="dash-toolbar">
+                                    <div class="search-bar">
+                                        <i class="fa-solid fa-magnifying-glass"></i>
+                                        <input type="text" id="page-cleaned-search" placeholder="Search cleaned files..." aria-label="Search cleaned files">
+                                    </div>
+                                    <button class="btn-refresh-table" id="btn-refresh-cleaned"><i class="fa-solid fa-rotate-right"></i> Refresh</button>
+                                </div>
+                            </div>
+                            <p class="text-secondary panel-hint">Every file the pipeline has cleaned, newest first. Each one is saved in several formats: download the one you need.</p>
+                            <div class="table-scroll">
+                                <table class="data-table" id="page-cleaned-table">
+                                    <thead><tr><th>File</th><th>Cleaned</th><th>Size</th><th>Download</th></tr></thead>
+                                    <tbody><tr><td colspan="4" class="text-center text-secondary">Loading cleaned files...</td></tr></tbody>
+                                </table>
                             </div>
                         </div>
                     </div>
@@ -1431,7 +1475,7 @@
     <div id="toast-container" class="toast-container"></div>
 
     <script src="app.js?v=3.35"></script>
-    <script src="views.js?v=3.3"></script>
+    <script src="views.js?v=3.8"></script>
     <script src="jobs.js?v=3.32"></script>
     <script src="ui.js?v=3.34"></script>
     <script src="insights.js?v=3.34"></script>

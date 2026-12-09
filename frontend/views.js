@@ -351,6 +351,74 @@ function renderExplorerFiles() {
         </tr>`).join('');
 };
 
+// ---------- Dashboard: cleaned files ----------
+
+// The pipeline saves each cleaned file in several formats (CSV, Parquet, SQL, Word, ...): one row per file,
+// with a download button for each format
+const CLEANED_FORMAT_ORDER = ['CSV', 'PARQUET', 'EXCEL', 'JSON', 'SQL', 'TSV', 'XML', 'WORD'];
+
+window.loadDashCleanedFiles = async function() {
+    if (!getAuthToken()) return;
+    try {
+        const [data, runs] = await Promise.all([
+            fetchJson('/api/v1/dashboard/datasets'),
+            fetchJson('/api/v1/history?limit=500').catch(() => null)
+        ]);
+        const groups = new Map();
+        (data.files || []).filter(f => f.category === 'cleaned').forEach(f => {
+            const dot = f.name.lastIndexOf('.');
+            const base = dot > 0 ? f.name.slice(0, dot) : f.name;
+            const key = f.directory + base;
+            if (!groups.has(key)) groups.set(key, { name: base, modified: 0, size: 0, files: [] });
+            const g = groups.get(key);
+            g.files.push(f);
+            g.modified = Math.max(g.modified, f.modified_time);
+            if (f.format !== 'WORD') g.size = Math.max(g.size, f.size); // the data itself, not the Word summary
+        });
+        const rank = fmt => { const i = CLEANED_FORMAT_ORDER.indexOf(fmt); return i < 0 ? 99 : i; };
+        groups.forEach(g => g.files.sort((a, b) => rank(a.format) - rank(b.format)));
+        viewState.cleanedFiles = [...groups.values()].sort((a, b) => b.modified - a.modified);
+        // Sidebar: every cleaning since the page was last opened (each successful run counts, so cleaning the same
+        // file twice adds 2)
+        if (runs) {
+            const cleanings = runs.filter(r => r.status === 'Success' || r.status === 'Passed with Warnings');
+            window.setNavBadge('nav-cleaned', cleanings.map(r => r.batch_id));
+        }
+        renderDashCleanedFiles();
+        renderDashCleanedFiles('page');
+    } catch (e) {
+        document.querySelectorAll('#dash-cleaned-table tbody, #page-cleaned-table tbody').forEach(tb => {
+            tb.innerHTML = emptyRow(4, `Failed to load cleaned files: ${escapeHtml(e.message)}`);
+        });
+    }
+};
+
+// where: 'dash' (the Dashboard panel) or 'page' (the Cleaned Files page)
+function renderDashCleanedFiles(where = 'dash') {
+    const tbody = document.querySelector(`#${where}-cleaned-table tbody`);
+    if (!tbody) return;
+    const all = viewState.cleanedFiles || [];
+    const query = (document.getElementById(`${where}-cleaned-search`)?.value || '').trim().toLowerCase();
+    const files = all.filter(g => !query || g.name.toLowerCase().includes(query));
+    if (!files.length) {
+        tbody.innerHTML = emptyRow(4, all.length ? 'No cleaned files match.' : 'No cleaned files yet. Run a dataset through the pipeline and its cleaned file shows up here.');
+        return;
+    }
+    tbody.innerHTML = files.map(g => `
+        <tr>
+            <td><span class="file-cell"><i class="fa-solid fa-fw fa-broom text-green"></i><strong>${escapeHtml(g.name)}</strong></span></td>
+            <td class="nowrap">${fmtShortDateTime(new Date(g.modified).toISOString())}</td>
+            <td class="nowrap">${g.size ? fmtBytes(g.size) : '-'}</td>
+            <td><div class="cleaned-formats">${g.files.map(f => `
+                <button class="btn-download-file" onclick="downloadDataFile(${jsArg(f.path)})" title="Download ${escapeHtml(f.name)} (${fmtBytes(f.size)})"><i class="fa-solid fa-download"></i> ${escapeHtml(f.format)}</button>`).join('')}
+            </div></td>
+        </tr>`).join('');
+}
+
+// Keep the Cleaned Files badge current for runs started elsewhere (schedules, Human Review, another tab)
+setInterval(() => { if (!document.hidden) window.loadDashCleanedFiles(); }, 30000);
+window.addEventListener('focus', () => window.loadDashCleanedFiles());
+
 // ---------- Power BI ----------
 
 window.loadPowerBIView = async function() {
@@ -492,6 +560,9 @@ document.addEventListener('DOMContentLoaded', () => {
             renderExplorerFiles();
         });
     });
+    on('dash-cleaned-search', 'input', () => renderDashCleanedFiles('dash'));
+    on('page-cleaned-search', 'input', () => renderDashCleanedFiles('page'));
+    on('btn-refresh-cleaned', 'click', () => window.loadDashCleanedFiles());
     on('reports-search', 'input', renderReportsGrid);
     on('btn-refresh-reports', 'click', () => window.loadReportsView());
     on('logs-search', 'input', renderLogsRunList);

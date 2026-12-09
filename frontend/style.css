@@ -6859,6 +6859,37 @@ tr.row-selected td {
     margin-bottom: 18px;
 }
 
+/* Dashboard: Cleaned Files */
+.dash-cleaned-panel {
+    margin-bottom: 18px;
+}
+
+.dash-cleaned-panel .dash-toolbar {
+    flex-wrap: nowrap;
+    align-items: center;
+}
+
+.dash-cleaned-panel .search-bar {
+    flex: 0 1 220px;
+    min-width: 140px;
+    padding: 5px 10px;
+}
+
+.dash-cleaned-panel .btn-refresh-table {
+    white-space: nowrap;
+}
+
+.dash-cleaned-scroll {
+    max-height: 340px;
+    overflow-y: auto;
+}
+
+.cleaned-formats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
 .review-panel-hint {
     margin: -6px 0 12px;
 }

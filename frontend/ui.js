@@ -13,6 +13,7 @@ function paletteCommands() {
     const go = (view) => () => window.activateView && window.activateView(view);
     const commands = [
         { group: 'Pages', icon: 'fa-gauge-high', label: 'Dashboard', hint: 'Overview & recent activity', run: go('dashboard-view') },
+        { group: 'Pages', icon: 'fa-broom', label: 'Cleaned Files', hint: 'Every cleaned file, ready to download', run: go('cleaned-view') },
         { group: 'Pages', icon: 'fa-diagram-project', label: 'Pipeline', hint: 'Live data flow monitor', run: go('pipeline-monitor-page') },
         { group: 'Pages', icon: 'fa-calendar-check', label: 'Schedules', hint: 'Ingest a URL on an interval', run: go('schedules-view') },
         { group: 'Pages', icon: 'fa-shield-halved', label: 'Data Quality', hint: 'Anomalies, freshness and data contracts', run: go('quality-view') },
@@ -226,7 +227,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const el = document.activeElement;
         if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
         if (document.getElementById('main-app-container')?.classList.contains('app-hidden')) return;
-        const key = e.key.toLowerCase();
+        const key = (e.key || '').toLowerCase();
         const goTargets = { d: 'dashboard-view', p: 'pipeline-monitor-page', h: 'history-view', s: 'schedules-view', r: 'review-view', q: 'quality-view' };
         if (Date.now() - pendingGo < 1200 && goTargets[key]) {
             pendingGo = 0;
@@ -271,6 +272,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 window.activateView('schedules-view');
             } else if (action === 'review') {
                 window.activateView('review-view');
+            } else if (action === 'cleaned') {
+                // Storage, filtered to the cleaned-data folder
+                state.explorerFolderFilter = 'cleaned';
+                document.querySelectorAll('#storage-folders .folder-card').forEach(c =>
+                    c.classList.toggle('active', c.getAttribute('data-folder') === 'cleaned'));
+                window.activateView('storage-view');
             }
         });
     });

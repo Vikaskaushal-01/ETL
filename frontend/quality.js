@@ -88,13 +88,9 @@ function renderQualityCounters(counts) {
     const el = document.getElementById('quality-counters');
     if (!el) return;
     const total = qualityState.datasets.length;
-    const attention = (counts.failing || 0) + (counts.anomaly || 0) + (counts.late || 0) + (counts.contract || 0);
-    const navCount = document.getElementById('nav-quality-count');
-    if (navCount) {
-        navCount.hidden = !attention;
-        navCount.textContent = attention;
-        navCount.classList.toggle('critical', !!counts.failing);
-    }
+    // Sidebar: datasets that started needing attention (or got a new problem) since the page was last opened
+    const needsAttention = qualityState.datasets.filter(d => ['failing', 'anomaly', 'late', 'contract'].includes(d.health));
+    window.setNavBadge('nav-quality', needsAttention.map(d => `${d.dataset}|${d.health}|${d.last_batch_id}`), { critical: !!counts.failing });
     el.innerHTML = `
         <div class="stat-chips">
             <div class="stat-chip"><span>Datasets</span><strong>${total}</strong></div>

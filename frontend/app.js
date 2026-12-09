@@ -5,6 +5,43 @@ function plural(count, word, many) {
     return `${n.toLocaleString()} ${n === 1 ? word : (many || word + 's')}`;
 }
 
+// ---------- Sidebar badges: what is new since the page was last opened ----------
+// Each badge counts the items (cleaned files, review items, dataset problems) that were not there when its page
+// was last opened; opening the page clears it. What was seen is remembered per account in this browser.
+const navBadges = {};
+
+function navSeenKey(navId) {
+    return `controlai_seen_${navId}_${localStorage.getItem('controlai_email') || ''}`;
+}
+
+function renderNavBadge(navId) {
+    const el = document.getElementById(`${navId}-count`);
+    const badge = navBadges[navId];
+    if (!el || !badge) return;
+    let seen;
+    try { seen = new Set(JSON.parse(localStorage.getItem(navSeenKey(navId)) || '[]')); } catch (e) { seen = new Set(); }
+    const fresh = badge.keys.filter(k => !seen.has(k)).length;
+    el.hidden = !fresh;
+    el.textContent = fresh > 99 ? '99+' : fresh;
+    el.classList.toggle('critical', !!fresh && !!badge.critical);
+    el.title = fresh ? `${fresh} new since you last opened this page` : '';
+}
+
+// keys: one id per current item (a changed item gets a new id, so it counts as new again)
+window.setNavBadge = function(navId, keys, options = {}) {
+    navBadges[navId] = { keys: [...new Set(keys.map(String))], critical: options.critical };
+    // Someone looking at the page already sees the new items
+    const viewId = document.getElementById(navId)?.getAttribute('data-view');
+    if (viewId && document.getElementById(viewId)?.classList.contains('active')) window.markNavSeen(navId);
+    else renderNavBadge(navId);
+};
+
+window.markNavSeen = function(navId) {
+    const badge = navBadges[navId];
+    if (badge) localStorage.setItem(navSeenKey(navId), JSON.stringify(badge.keys));
+    renderNavBadge(navId);
+};
+
 function getAuthToken() {
     // "Remember me" keeps the session in localStorage; otherwise it lives only for this browser session
     return localStorage.getItem('controlai_token') || sessionStorage.getItem('controlai_token');
@@ -111,6 +148,7 @@ function initAppShell() {
     const topbarCrumb = document.getElementById('app-topbar-crumb');
     const viewMeta = {
         'dashboard-view': { title: 'Dashboard', crumb: 'Overview & recent activity' },
+        'cleaned-view': { title: 'Cleaned Files', crumb: 'Every file the pipeline has cleaned, in each format it was saved in' },
         'pipeline-monitor-page': { title: 'Pipeline', crumb: 'Run files through the agents and follow every stage' },
         'history-view': { title: 'History', crumb: 'Every pipeline run and its results' },
         'reports-view': { title: 'Reports', crumb: 'Generated PDF, Word, Markdown & JSON reports' },
@@ -127,6 +165,7 @@ function initAppShell() {
         'reports-view': () => window.loadReportsView && window.loadReportsView(),
         'logs-view': () => window.loadLogsView && window.loadLogsView(),
         'storage-view': () => loadExplorerFiles(),
+        'cleaned-view': () => window.loadDashCleanedFiles && window.loadDashCleanedFiles(),
         'powerbi-view': () => window.loadPowerBIView && window.loadPowerBIView(),
         'schedules-view': () => window.loadSchedulesView && window.loadSchedulesView(),
         'quality-view': () => window.loadQualityView && window.loadQualityView(),
@@ -144,6 +183,9 @@ function initAppShell() {
         document.querySelectorAll('.app-view').forEach(v => v.classList.remove('active'));
         const target = document.getElementById(viewId);
         if (target) target.classList.add('active');
+        // Opening a page clears its sidebar badge
+        const navItem = document.querySelector(`.app-nav-item[data-view="${viewId}"]`);
+        if (navItem && navItem.id) window.markNavSeen(navItem.id);
 
         document.querySelectorAll('.app-nav-item[data-view]').forEach(btn => {
             btn.classList.toggle('active', btn.getAttribute('data-view') === viewId);
@@ -1196,6 +1238,8 @@ async function fetchSelectedBatchInsights(batchId) {
 // Load Global Dashboard statistics
 async function loadDashboardStats() {
     if (!getAuthToken()) return;
+    // The Cleaned Files panel is refreshed with the rest of the dashboard (sign-in, finished runs, Refresh)
+    if (window.loadDashCleanedFiles) window.loadDashCleanedFiles();
     try {
         const response = await fetch('/api/v1/dashboard/summary');
         if (!response.ok) return;

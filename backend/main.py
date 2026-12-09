@@ -256,7 +256,8 @@ def index():
     index_html_path = os.path.join(frontend_dir, "index.html")
     if os.path.exists(index_html_path):
         with open(index_html_path, "r", encoding="utf-8") as f:
-            return f.read()
+            # no-cache: browsers check for a new version on every visit, so a changed page shows without a hard refresh
+            return HTMLResponse(f.read(), headers={"Cache-Control": "no-cache"})
     return """
     <html>
         <body>
