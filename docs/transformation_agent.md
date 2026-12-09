@@ -51,11 +51,6 @@ The agent performs standard cleaning rules automatically on ingestion:
 
    - Safeguards: amounts with more than 60% missing (plain numbers: 30%) are kept empty instead of estimated; whole-number columns stay whole numbers.
    - Large files (chunked path) apply the plan decided on the first 5,000 rows to every chunk, so all chunks get the same values.
-   - **With the ML repair stage on** (`defer_imputation`): exact fills (no discount = `0`, an unticked box) and formulas are
-     still applied here; estimates (medians, group values, `Unknown`) are left for the trained model to predict; and the
-     columns whose blanks must stay empty are returned as `keep_missing` and passed to the model, which skips them.
-     Number casting is also left to the model, so each format repair is logged and can be undone. When the model is off
-     or cannot run, `fill_missing_values` applies the full policy.
 
 ---
 

@@ -11,17 +11,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 🚀 Added
 - **Incremental loads (change data capture)**: every loaded row is fingerprinted per account, dataset and key. Each run reports how many rows were **inserted, updated (with field-level before / after values), unchanged** or missing from the delivery, and the dataset's **high watermark**; rows older than an `updated_at`-style watermark are reported as late-arriving. With `CDC_MODE=incremental` (default) unchanged rows are not written again, and keyed generic datasets are no longer re-appended in full on every delivery. Run details > **Load diff**; API `/cdc/runs/{batch_id}`, `/cdc/datasets`, `DELETE /cdc/datasets/{key}` (next load is a full load).
-- **Drift explainer** for the ML repair model: every run is compared with the model's training data per column (**PSI**, **Kolmogorov-Smirnov test**, unseen categories, missing-value change) and by a **domain classifier** whose AUC says how separable the new rows are and whose feature importances say which columns give them away. Shifts must also be statistically significant (chi-square, Bonferroni-corrected), and rows already in the training data are left out so re-sent rows do not hide the drift of new ones. Major drift flags the model for retraining. Run details > **Drift**; API `/ml/drift/{batch_id}`.
 - **Parquet**: Parquet files can be uploaded and run (previews read only the first row group), and cleaned data is also saved as Parquet (`EXPORT_PARQUET`).
-- **Prometheus metrics** at `/metrics`: requests by route template and status, latency histograms, in-flight requests, rate-limited requests, runs by status, average runtime and quality, rows by validation status, open reviews, ML repairs, model accuracy and drift flags, CDC-tracked rows (optional `METRICS_TOKEN`).
+- **Prometheus metrics** at `/metrics`: requests by route template and status, latency histograms, in-flight requests, rate-limited requests, runs by status, average runtime and quality, rows by validation status, open reviews, CDC-tracked rows (optional `METRICS_TOKEN`).
 - **Rate limiting**: token bucket per account (`RATE_LIMIT_PER_MINUTE`) and a stricter one per address on sign-in, sign-up and password reset (`RATE_LIMIT_AUTH_PER_MINUTE`); 429 with `Retry-After` and `X-RateLimit-*` headers.
 - **Audit log**: every state-changing call and every data download is recorded (account, how it signed in, route, resource, status, address, duration), written in batches in the background. Settings > **Audit Log** with filters and CSV export; the administrator sees every account. API `/audit`, `/audit/export.csv`.
 
+### 🧭 Dashboard
+- A Cleaned Files page (in the sidebar, under Dashboard) and a matching panel on the Dashboard list every file the pipeline has cleaned, newest first, one row per file with a download button for each format it was saved in (CSV, Parquet, SQL, Word, ...). It has its own search, refreshes after each run, and "Open in Storage" jumps to the cleaned-data folder.
+- Sidebar badges (Cleaned Files, Human Review, Data Quality) count only what is new since the page was last opened, and opening the page clears them. Cleaned Files counts every successful cleaning (the same file cleaned twice adds 2) and checks for runs started elsewhere every 30 seconds; a new review item or a dataset with a new problem counts as new. What was seen is remembered per account in the browser; the totals in the page and dashboard panel headings are unchanged.
+- The app page is served with `Cache-Control: no-cache`, so browsers pick up a new version without a hard refresh.
+
+### ✨ Cleaning
+- Text is standardized: repeated spaces are collapsed, names written all in capitals or all in lower case are capitalized ("BOB JONES" → "Bob Jones"; "McDonald" is left as written), and each category gets one spelling ("shipped", "SHIPPED " and the clear typo "Shiped" become "Shipped"). A value is only treated as a typo when it is rare, one letter away from a much more common value, and has the same digits; every change is listed in the run's log and lineage.
+- Empty numbers can be computed from a division or difference of two other columns as well as a product or sum (an empty quantity becomes total_price / unit_price), in the pipeline and in the Human Review data editor.
+
 ### ⚡ Performance
-- ML model training is about **3x faster** (8.3 s to 2.6 s on 400 rows, same accuracy): date-format detection skips text without digits and is cached per distinct value, value features are cached, and the random forests are trained on several threads (`ML_N_JOBS`). The test suite went from 136 s to under 60 s.
+- A Gemini key that is out of quota no longer stalls every run: a quota error skips that model for Google's suggested retry time, two in a row skip Gemini entirely until then, and the client no longer retries a refused request itself. Runs that waited the full `PIPELINE_LLM_WAIT_SECONDS` now finish in about a second for small files.
+- Missing-value planning reads each distinct value of a long text column once instead of every row (same decisions, about 3x faster on repetitive columns); the load loop and incremental-load bookkeeping do less work per row.
 - Parsed files are cached by size and modification time instead of hashing the whole file on every read.
 - API key requests no longer cost a database read and commit each: lookups are cached for `API_KEY_CACHE_SECONDS` and usage counters are written in batches (a revoked key stops working at once).
-- Repair counts of a run are aggregated in the database; MySQL connections are pooled and recycled (`DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_RECYCLE`).
+- MySQL connections are pooled and recycled (`DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_RECYCLE`).
 
 ### 🐛 Fixed
 - Parquet uploads failed: `pyarrow` was not a dependency, and cleaned Parquet files were written as CSV.

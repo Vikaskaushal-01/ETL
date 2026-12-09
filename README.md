@@ -6,11 +6,10 @@ A production-ready, autonomous data engineering platform that ingests raw datase
 ## In short
 You upload a messy data file (CSV, Excel, JSON or XML). A team of AI agents then:
 1. **Reads and profiles it**: rows, columns, missing values, duplicates.
-2. **Cleans it**: fixes headers, trims text, standardizes dates, removes duplicates.
-3. **Repairs it with a trained ML model** (scikit-learn, no LLM): typos, wrong formats, missing and impossible values, shifted columns and broken keys are fixed with a confidence per change, so bad rows are stored instead of rejected. Every fix is logged and can be undone; uncertain fixes go to Human Review. See [docs/ml_repair_model.md](docs/ml_repair_model.md).
-4. **Loads it** into MySQL. Only completely empty rows are rejected (with ML repair switched off, bad rows are rejected one by one with a reason, as before).
-5. **Writes reports** (PDF, Word, Markdown, JSON) explaining what was wrong and why, and exports the data for Power BI.
-6. **Reviews the result**: files with problems that change what the data says (bias risk, heavy filling, sensitive data such as card numbers, a changed file layout) go to **Human Review**, where you apply the AI's suggested fixes and process the file again.
+2. **Cleans it**: fixes headers, trims text, fills gaps, standardizes dates, removes duplicates.
+3. **Loads it** into MySQL, rejecting bad rows one by one with a reason.
+4. **Writes reports** (PDF, Word, Markdown, JSON) explaining what was wrong and why, and exports the data for Power BI.
+5. **Reviews the result**: files with problems that change what the data says (bias risk, heavy filling, sensitive data such as card numbers, a changed file layout) go to **Human Review**, where you apply the AI's suggested fixes and process the file again.
 
 Everything happens in the web app: the Dashboard shows recent runs, the Pipeline page shows each stage live, and History, Reports, Logs and Storage keep every result.
 
@@ -169,23 +168,14 @@ Sensitive data comes with one-click fixes: **mask** (keep the last 4 characters,
 - **Freshness**: a dataset that usually arrives every N hours is *late* after 2 x N without a delivery.
 - **Lineage**: Run details > Lineage shows each source column, its cleaned name, what changed and the warehouse table it reached. The same run is available as OpenLineage events, and is sent to `OPENLINEAGE_URL` (e.g. Marquez) after every run when that is set.
 
-### 🧠 ML Data Repair (trained model, no LLM)
-- One `DataRepairModel` per dataset (scikit-learn RandomForest predictors, an IsolationForest, a column classifier, learned vocabularies and column relations; `rapidfuzz` for typos) runs as the `ml_repair` LangGraph node between transformation and storage, and again in the Storage Agent for a row that would be rejected.
-- The first run of a dataset trains its model on the file's clean rows; later runs add their clean rows to a training pool. The scheduler retrains when 500 new clean rows arrived or observability detected drift. Each version stores its accuracy on held-out rows with injected errors; earlier versions can be activated again.
-- Every change (row, column, original, repaired, method, confidence) is stored in `repair_log`; repaired rows carry `is_repaired` and `repair_confidence`. Confidence below `ML_REPAIR_MIN_CONFIDENCE` (0.7) sends the run to Human Review. Contracts set to *fail* still stop the run. The raw file is never modified.
-- UI: **ML Models** page (accuracy, versions, train, rollback) and **Run details → Repairs** (original vs repaired, confidence, undo, CSV).
-- API: `GET /ml/models`, `POST /ml/train`, `POST /ml/models/{dataset_type}/rollback`, `GET /repairs/{batch_id}`, `GET /repairs/{batch_id}.csv`, `POST /repairs/{batch_id}/undo`. Details: [docs/ml_repair_model.md](docs/ml_repair_model.md).
-
-### 🔁 Incremental loads, drift, monitoring and audit
+### 🔁 Incremental loads, monitoring and audit
 - **Change data capture**: each run reports inserted, updated (with field-level before / after values) and unchanged rows against what was loaded before, keys missing from the delivery and the dataset's high watermark. With `CDC_MODE=incremental` (default) unchanged rows are not written again. Run details > **Load diff**; `GET /cdc/runs/{batch_id}`, `GET /cdc/datasets`, `DELETE /cdc/datasets/{key}`.
-- **Drift explainer**: per-column PSI, KS test and unseen categories against the repair model's training data, plus a domain classifier (AUC and the columns that give the new rows away). Only significant shifts count, and rows already in the training data are left out. Major drift triggers retraining. Run details > **Drift**; `GET /ml/drift/{batch_id}?recompute=`.
 - **Parquet** in and out: upload `.parquet` files; cleaned data is also saved as Parquet.
-- **Prometheus**: scrape `GET /metrics` (set `METRICS_TOKEN` to protect it) for request rates and latency per route, runs, quality, rows, reviews, repairs, model accuracy and drift.
+- **Prometheus**: scrape `GET /metrics` (set `METRICS_TOKEN` to protect it) for request rates and latency per route, runs, quality, rows, reviews and change data capture.
 - **Rate limiting**: 600 requests/minute per account and 20/minute per address on sign-in and password reset by default; `429` with `Retry-After`. Limits apply per server process.
 - **Audit log**: every change and data export with who, how they signed in, what, the outcome and from where. Settings > **Audit Log**; `GET /audit`, `GET /audit/export.csv` (the administrator sees all accounts).
 
 ### ✅ Validation Rules Applied During Load
-- With ML repair on (default), a row that fails these checks is first repaired by the model and validated again; only a completely empty row is rejected.
 - Rows missing a primary key, duplicating a primary key within the batch, missing `customer_name` (customers), or holding non-numeric quantities/prices or unparseable dates are **rejected individually** with a reason; the rest of the batch still loads. Rejections feed the Root Cause Analysis reports.
 - A run is `Success` when every row loads, `Passed with Warnings` when some rows are rejected, and `Failed` when nothing could be loaded (including empty files).
 - Files that reference an identifier of their own (e.g. `transaction_id`) are stored as generic datasets instead of overwriting the customer master table.
@@ -202,7 +192,6 @@ ETL-A/
 │   ├── app.js            # Auth, pipeline page, dashboard, chat, settings
 │   ├── views.js          # History, Reports, Logs, Storage, Power BI and notifications
 │   ├── jobs.js           # Task Center: parallel pipeline runs, queue, focus switching
-│   ├── ml.js             # ML Models page and the Repairs tab of Run details
 │   └── ui.js             # Command palette (Ctrl+K), dashboard greeting, shortcuts
 ├── backend/              # FastAPI Application & Business Logic
 │   ├── main.py           # FastAPI application entry point & router registrations
@@ -213,9 +202,6 @@ ETL-A/
 │   └── utils/            # File readers, report writers, data insights/RCA, flowchart, account paths
 ├── agents/               # 5 agents: Intake, Transformation, Storage (validation + load), Report, Review (human hand-off)
 ├── agents_graph/         # LangGraph state machine, execution graph nodes, and edges
-├── ml/                   # Trained data-repair model: features, model, training, evaluation, registry, runtime
-├── models/<user>/        # Trained model versions (joblib + metrics JSON) and training pools (git-ignored)
-├── tests/                # pytest suite (ML repair model + platform features)
 ├── snaplogic/            # SnapLogic pipeline definition (`snaplogic_pipeline.json`)
 ├── docker/               # `docker-compose.yml`, `Dockerfile.backend`, `entrypoint.sh`
 ├── render.yaml           # Render Blueprint (one-click hosting, see docs/Deployment.md)
@@ -273,8 +259,7 @@ option are in [docs/Deployment.md](docs/Deployment.md#5-deploying-to-render).
 graph TD
     START[Raw File Ingestion / Real-Time Stream] --> IntakeAgent[1. Data Intake Agent]
     IntakeAgent --> TransformationAgent[2. Data Transformation Agent]
-    TransformationAgent --> MLRepair[ML Repair Model: trained, no LLM]
-    MLRepair --> ValidationAgent[3. Validation & Load Agent]
+    TransformationAgent --> ValidationAgent[3. Validation & Load Agent]
     ValidationAgent -->|Staging DB Checks| ValidationRoute{Checks Pass?}
     ValidationRoute -->|Pass / Pass with Warnings| IntelligenceAgent[4. AI Intelligence Agent]
     ValidationRoute -->|Load Failure| RollbackNode[Rollback & Alert]

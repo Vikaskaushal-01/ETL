@@ -686,9 +686,6 @@ ETL-A/
 ├── snaplogic/                        # Enterprise Integration Artifacts
 │   └── snaplogic_pipeline.json       # Exportable SnapLogic IIP pipeline definition
 │
-├── tests/                            # Unit & Integration Test Suite
-│   └── test_modern_features.py       # Pytest suite for contracts, observability, lineage, and API connector
-│
 └── Accounts/                         # Per-User Workspace Directories (Git-ignored)
     └── <email>/                      # Isolated workspace per user
         ├── data/raw/                 # Ingested raw files
