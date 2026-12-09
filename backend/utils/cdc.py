@@ -15,9 +15,11 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import numbers
 import os
 import re
 from datetime import date, datetime
+from functools import lru_cache
 from typing import Iterable, Optional
 
 from sqlalchemy import func
@@ -26,10 +28,21 @@ logger = logging.getLogger("etl_cdc")
 
 MAX_CHANGES = 200  # field-level diffs kept per run
 _CHUNK = 500  # keys per IN (...) query
-_META_FIELDS = {"uploaded_by", "is_repaired", "repair_confidence", "_row_number", "batch_id"}
+_META_FIELDS = {"uploaded_by", "batch_id"}
 _WATERMARK_NAMES = ("updated_at", "modified_at", "last_modified", "last_updated", "updated", "modified",
                     "changed_at", "event_time", "timestamp", "created_at")
 _KEY_NAME_RE = re.compile(r"(^id$|_id$|^id_|_key$|^key$|_code$|_no$|_number$|^sku$|uuid)", re.I)
+# Watermark formats, most specific first (month-first before day-first for ambiguous values such as 03/04/2024)
+_DATE_FORMATS = (
+    "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d", "%Y%m%d",
+    "%m/%d/%Y %H:%M:%S", "%m/%d/%Y %H:%M", "%m/%d/%Y", "%m-%d-%Y", "%m/%d/%y",
+    "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%d/%m/%y",
+    "%d %b %Y", "%d %B %Y", "%d-%b-%Y", "%d-%b-%y", "%b %d %Y", "%B %d %Y", "%b %d, %Y", "%B %d, %Y",
+)
+_NULL_TOKENS = {"", "nan", "none", "null", "n/a", "na", "-", "--", "?", "missing", "#n/a", "nil", "undefined", "nat"}
+_DIGIT_RE = re.compile(r"\d")
+_WS_RE = re.compile(r"\s+")
+_ORDINAL_RE = re.compile(r"(\d)(st|nd|rd|th)\b")
 
 
 def mode() -> str:
@@ -109,12 +122,24 @@ def _wm_value(v) -> Optional[str]:
         return v.isoformat(sep=" ")
     if isinstance(v, date):
         return datetime(v.year, v.month, v.day).isoformat(sep=" ")
-    try:
-        from ml.features import parse_date
-        d = parse_date(v, lenient=False)
-    except Exception:
-        d = None
+    if isinstance(v, numbers.Number):
+        return None
+    s = str(v).strip()
+    if len(s) < 6 or s.lower() in _NULL_TOKENS or not _DIGIT_RE.search(s):
+        return None
+    d = _parse_date_text(_ORDINAL_RE.sub(r"\1", _WS_RE.sub(" ", s)))
     return d.isoformat(sep=" ") if d else None
+
+
+@lru_cache(maxsize=65536)
+def _parse_date_text(s: str) -> Optional[datetime]:
+    # watermark columns repeat values, so each distinct text is tried against the formats once
+    for fmt in _DATE_FORMATS:
+        try:
+            return datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+    return None
 
 
 def _chunks(items: list, n: int = _CHUNK):
@@ -134,7 +159,7 @@ def compare(db, owner: Optional[str], dataset_key: str, rows: list, key: Optiona
     result = {"dataset_key": dataset_key, "key": key, "mode": mode(), "statuses": [], "changes": [],
               "summary": {"inserted": 0, "updated": 0, "unchanged": 0, "unkeyed": 0, "not_in_delivery": 0,
                           "duplicate_keys": 0, "late_rows": 0},
-              "_pending": {}}
+              "_pending": {}, "_known": set()}
     if not rows:
         return result
     if not key:
@@ -204,6 +229,8 @@ def compare(db, owner: Optional[str], dataset_key: str, rows: list, key: Optiona
     result["watermark"] = {"column": wm_col, "previous": previous_wm, "current": highest,
                            "change_tracking": track_late} if wm_col else None
     result["_pending"] = pending
+    # keys that already have a stored fingerprint; commit only looks these up again (the rest are new)
+    result["_known"] = {k for k in pending if k in stored}
     return result
 
 
@@ -214,7 +241,8 @@ def commit(db, owner: Optional[str], dataset_key: str, diff: dict, batch_id: str
     pending = diff.get("_pending") or {}
     if pending:
         existing = {}
-        for part in _chunks(sorted(pending)):
+        known = diff.get("_known")
+        for part in _chunks(sorted(pending if known is None else known)):
             for row in (db.query(CdcRow)
                         .filter(CdcRow.owner == owner, CdcRow.dataset_key == dataset_key, CdcRow.row_key.in_(part))):
                 existing[row.row_key] = row
@@ -228,7 +256,7 @@ def commit(db, owner: Optional[str], dataset_key: str, diff: dict, batch_id: str
             else:
                 row.row_hash, row.row_json, row.last_batch = h, js, batch_id
         if new_rows:
-            db.bulk_insert_mappings(CdcRow, new_rows)
+            db.execute(CdcRow.__table__.insert(), new_rows)  # one executemany, no ORM bookkeeping
     wm = diff.get("watermark")
     if wm and wm.get("current") and wm.get("current") != wm.get("previous"):
         row = db.query(CdcWatermark).filter(CdcWatermark.owner == owner, CdcWatermark.dataset_key == dataset_key).first()
@@ -242,7 +270,7 @@ def public(diff: Optional[dict]) -> Optional[dict]:
     """The diff without per-row internals, as stored in the run state and returned by the API."""
     if not diff:
         return None
-    return {k: v for k, v in diff.items() if k not in ("_pending", "statuses")}
+    return {k: v for k, v in diff.items() if k not in ("_pending", "_known", "statuses")}
 
 
 def forget(db, owner: Optional[str], dataset_key: Optional[str] = None) -> int:
