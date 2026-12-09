@@ -253,15 +253,6 @@ class StorageAgent:
         table_columns = TABLE_COLUMNS.get(dataset_type, [])
         pk_col = PRIMARY_KEYS.get(dataset_type)
 
-        # The trained ML repair model gets every row that would be rejected; the repaired row is validated
-        # again and stored when it passes. Only a row with nothing in it is unrecoverable.
-        from ml import runtime as ml_runtime
-        ml_on = ml_runtime.enabled()
-        row_confidence = ml_runtime.row_repairs(batch_id) if ml_on else {}
-        repairer = self._row_repairer(batch_id, cols) if ml_on else None
-        storage_repairs = []
-        rows_repaired = 0
-
         def validate(row_dict):
             """(reasons, production row, parent stub) of one row; the batch-level key sets are not changed."""
             reasons, prod_row, stub = [], None, None
@@ -317,36 +308,15 @@ class StorageAgent:
                 prod_row = {k: v for k, v in row_dict.items()}
             return reasons, prod_row, stub
 
-        for idx, raw_record in enumerate(df.to_dict(orient='records')):
+        # astype(object) first: the same values and types, but much faster than iterating Arrow-backed text columns
+        for idx, raw_record in enumerate(df.astype(object).to_dict(orient='records')):
             row_num = idx + 1
             row_dict = {str(k): (None if _is_missing(v) else v) for k, v in raw_record.items()}
-            empty = all(v is None or (isinstance(v, str) and not v.strip()) for v in row_dict.values())
             # Columns the target table expects but the file lacks are loaded as NULL
             for col in table_columns:
                 row_dict.setdefault(col, None)
 
             reject_reasons, prod_row, stub = validate(row_dict)
-            confidence = row_confidence.get(row_num)
-            if ml_on and empty:
-                reject_reasons = ["Unrecoverable: every field is empty"]
-            elif reject_reasons and repairer:
-                fixed, entries = repairer({k: v for k, v in row_dict.items() if k in cols}, seen_pks)
-                if fixed is not None:
-                    fixed_dict = {str(k): (None if _is_missing(v) else v) for k, v in fixed.items()}
-                    for col in table_columns:
-                        fixed_dict.setdefault(col, None)
-                    retry_reasons, retry_row, retry_stub = validate(fixed_dict)
-                    if not retry_reasons:
-                        row_dict, reject_reasons, prod_row, stub = fixed_dict, [], retry_row, retry_stub
-                        cell_confs = [e["confidence"] for e in entries if "auto_created" not in e["action"]]
-                        for e in entries:
-                            e["row"] = row_num
-                            e["row_key"] = row_dict.get(pk_col) if pk_col else None
-                        storage_repairs.extend(entries)
-                        if cell_confs:
-                            confidence = min([confidence] + cell_confs) if confidence is not None else min(cell_confs)
-                    else:
-                        reject_reasons = [f"{'; '.join(retry_reasons)} (the repair model could not fix it)"]
 
             if pk_col:
                 pk_val = row_dict.get(pk_col)
@@ -361,16 +331,11 @@ class StorageAgent:
                     missing_orders_to_stub.add(fk_val)
                     existing_orders.add(fk_val)
 
-            repaired = confidence is not None
             is_valid = not reject_reasons
             status = "Valid" if is_valid else "Rejected"
             if is_valid:
                 rows_loaded += 1
-                rows_repaired += int(repaired)
                 prod_row["uploaded_by"] = user_email
-                prod_row["is_repaired"] = repaired
-                prod_row["repair_confidence"] = confidence
-                prod_row["_row_number"] = row_num
                 production_records.append(prod_row)
             else:
                 rows_rejected += 1
@@ -384,18 +349,8 @@ class StorageAgent:
                 staging_row = {c: _to_text(row_dict.get(c)) for c in table_columns}
             else:
                 staging_row = {"data_json": json.dumps(row_dict, default=str)}
-            staging_row.update({"batch_id": batch_id, "row_number": row_num, "validation_status": status,
-                                "is_repaired": repaired and is_valid, "repair_confidence": confidence if is_valid else None})
+            staging_row.update({"batch_id": batch_id, "row_number": row_num, "validation_status": status})
             staging_records.append(staging_row)
-
-        if storage_repairs:
-            info = ml_runtime.batch_model(batch_id) or {}
-            try:
-                ml_runtime.save_log(batch_id, user_email, info.get("key"), (info.get("meta") or {}).get("version"),
-                                    storage_repairs, stage="storage")
-            except Exception as e:
-                logger.warning(f"Could not save the storage-stage repairs of {batch_id}: {e}")
-        ml_runtime.forget(batch_id)
 
         # Change data capture: which valid rows are new, changed or identical to what was loaded before
         from backend.utils import cdc
@@ -454,18 +409,15 @@ class StorageAgent:
                 sql_logs.append(f"Auto-provisioned {plural(len(customer_stubs), 'parent customer')} and {plural(len(missing_orders_to_stub), 'parent order')} referenced by foreign keys.")
 
             if rows_to_write:
-                meta_keys = ("uploaded_by", "is_repaired", "repair_confidence", "_row_number")
                 if dataset_type in TABLE_COLUMNS:
-                    prod_cols = table_columns + ["uploaded_by", "is_repaired", "repair_confidence"]
+                    prod_cols = table_columns + ["uploaded_by"]
                     db.execute(text(_upsert_sql(is_sqlite, dataset_type, prod_cols, pk_col)),
                                [{c: r.get(c) for c in prod_cols} for r in rows_to_write])
                 else:
                     db.execute(
-                        text("INSERT INTO production_dataset (business_columns, batch_id, source_row, is_repaired, repair_confidence) "
-                             "VALUES (:business_columns, :batch_id, :source_row, :is_repaired, :repair_confidence)"),
-                        [{"business_columns": json.dumps({k: v for k, v in r.items() if k not in meta_keys}, default=str),
-                          "batch_id": batch_id, "source_row": r.get("_row_number"), "is_repaired": r.get("is_repaired"),
-                          "repair_confidence": r.get("repair_confidence")} for r in rows_to_write]
+                        text("INSERT INTO production_dataset (business_columns) VALUES (:business_columns)"),
+                        [{"business_columns": json.dumps({k: v for k, v in r.items() if k != "uploaded_by"}, default=str)}
+                         for r in rows_to_write]
                     )
 
             skipped = len(production_records) - len(rows_to_write)
@@ -530,8 +482,8 @@ class StorageAgent:
                 batch_id=batch_id,
                 agent_name=self.name,
                 task="Format dataset and synchronize DB",
-                reasoning=f"Selected storage format {format_selected} based on content structure. Loaded {rows_loaded} rows successfully "
-                          f"({rows_repaired} repaired by the ML model), rejected {rows_rejected} rows.",
+                reasoning=f"Selected storage format {format_selected} based on content structure. Loaded {rows_loaded} rows successfully, "
+                          f"rejected {rows_rejected} rows.",
                 confidence=95.0,
                 execution_time=execution_time
             )
@@ -550,12 +502,9 @@ class StorageAgent:
             "storage_status": "Success" if formatted_file_path else "Failed",
             "rows_loaded": rows_loaded,
             "rows_rejected": rows_rejected,
-            "rows_repaired": rows_repaired,
             "validation_results": {
                 "rows_loaded": rows_loaded,
                 "rows_rejected": rows_rejected,
-                "rows_repaired": rows_repaired,
-                "cells_repaired_at_storage": len(storage_repairs),
                 "validation_status": validation_status,
                 "sql_logs": sql_logs,
                 "rejected_records": rejected_records,
@@ -566,37 +515,6 @@ class StorageAgent:
                 "execution_time": execution_time
             }
         }
-
-    def _row_repairer(self, batch_id: str, cols: list):
-        """model.repair_row of the run's repair model (the one the ML repair step used), or None."""
-        from ml import registry as ml_registry
-        from ml import runtime as ml_runtime
-        info = ml_runtime.batch_model(batch_id)
-        if info is None:
-            try:
-                db_user = SessionLocal()
-                try:
-                    found = db_user.execute(text("SELECT filename, uploaded_by FROM raw_uploads WHERE batch_id = :b LIMIT 1"), {"b": batch_id}).first()
-                finally:
-                    db_user.close()
-                table, key = ml_runtime.model_key(cols, found[0] if found else None)
-                model, meta = ml_registry.load(found[1] if found else None, key)
-                if model is None:
-                    return None
-                info = {"model": model, "meta": meta, "key": key, "table": table}
-            except Exception as e:
-                logger.warning(f"No repair model for the rows of {batch_id}: {e}")
-                return None
-        model = info["model"]
-        parents = ml_runtime.parent_keys(info["table"], cols)
-
-        def repair(row: dict, taken: set):
-            try:
-                return model.repair_row(row, {"parent_keys": parents, "taken_keys": set(taken)})
-            except Exception as e:
-                logger.warning(f"Row repair failed: {e}")
-                return None, []
-        return repair
 
     def _save_formatted_file_to_clean_folder(self, clean_file_path: str, format_selected: str, dataset_type: str, df: pd.DataFrame, batch_id: str, user_email: str = None) -> str:
         try:

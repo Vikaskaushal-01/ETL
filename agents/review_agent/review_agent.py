@@ -56,7 +56,7 @@ SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2}
 # Only these send a run to Human Review; medium problems are written to the process log as notes
 REVIEW_SEVERITIES = ("critical", "high")
 # Within a severity, problems that affect the whole run or bias the data come first
-CATEGORY_ORDER = ["Pipeline failure", "File", "Schema drift", "Volume", "Validation", "ML repair", "Sensitive data", "Bias risk",
+CATEGORY_ORDER = ["Pipeline failure", "File", "Schema drift", "Volume", "Validation", "Sensitive data", "Bias risk",
                   "Missing values", "Data types", "Outliers", "Duplicates"]
 # A column whose filled values are at least this share numbers holds numbers
 NUMBER_COLUMN_SHARE = 0.95
@@ -220,17 +220,11 @@ def _read(path: Optional[str]) -> Optional[pd.DataFrame]:
 
 
 def _fill_applied(history: list, col: str) -> Optional[dict]:
-    """
-    How a column's blanks were filled, if they were: the imputation step the Transformation Agent recorded,
-    or, when the blanks were left for the ML repair model, a step saying the model predicted them.
-    """
-    steps = [s for s in history or [] if s.get("column_name") == col]
-    for step in steps:
-        if step.get("strategy") not in ("keep", "model") and str(step.get("old_value", "")).lower().startswith("null"):
+    """The imputation step the Transformation Agent recorded for a column, if any."""
+    for step in history or []:
+        if step.get("column_name") == col and step.get("strategy") != "keep" \
+                and str(step.get("old_value", "")).lower().startswith("null"):
             return step
-    if any(s.get("strategy") == "model" for s in steps):
-        return {"new_value": "the ML repair model's predictions", "strategy": "model",
-                "reason": "predicted by the ML repair model from the other columns of each row"}
     return None
 
 
@@ -241,7 +235,7 @@ class ReviewAgent:
 
     def run(self, raw_path: Optional[str], clean_path: Optional[str] = None, transformation_history: list = None,
             validation_results: dict = None, pipeline_status: Optional[str] = None, error: Optional[str] = None,
-            failed_stage: Optional[str] = None, previous: Optional[dict] = None, ml_repair: Optional[dict] = None) -> dict:
+            failed_stage: Optional[str] = None, previous: Optional[dict] = None) -> dict:
         """
         previous is the profile of the last upload of the same file ({"schema", "rows", "uploaded_at"});
         the result's "profile" is this file's, for the next upload to be compared with.
@@ -300,9 +294,6 @@ class ReviewAgent:
             profile = {"schema": column_kinds(raw), "rows": int(len(raw_df))}
 
         issues.extend(self._validation(validation_results or {}, pipeline_status, raw_df))
-        low = self._low_confidence_repairs(ml_repair)
-        if low:
-            issues.append(low)
         issues.sort(key=lambda i: (SEVERITY_ORDER.get(i["severity"], 9), CATEGORY_ORDER.index(i["category"])))
         required = any(i["severity"] in REVIEW_SEVERITIES for i in issues)
         return {
@@ -313,27 +304,6 @@ class ReviewAgent:
             "profile": profile,
             "execution_time": time.time() - start,
         }
-
-    @staticmethod
-    def _low_confidence_repairs(ml_repair: Optional[dict]) -> Optional[dict]:
-        """Repairs the trained model was not sure about: stored, but a person confirms the suggested fix."""
-        if not ml_repair or not ml_repair.get("low_confidence"):
-            return None
-        n = ml_repair["low_confidence"]
-        rows = ml_repair.get("low_confidence_rows") or n
-        threshold = ml_repair.get("min_confidence", 0.7)
-        samples = ml_repair.get("suggestions") or []
-        shown = "; ".join(f"row {s['row']} {s['column']}: {s.get('original') if s.get('original') is not None else 'empty'} -> "
-                          f"{s.get('repaired')} ({s['confidence']:.0%})" for s in samples[:5])
-        return _issue(
-            "ml_low_confidence", "high", "ML repair",
-            f"{plural(n, 'repaired value')} in {plural(rows, 'row')} {verb(n, 'needs', 'need')} a human check",
-            f"The ML repair model (v{ml_repair.get('model_version')}) repaired these values with less than {threshold:.0%} confidence. "
-            f"The rows were stored with the suggested fix. {('Suggested fixes: ' + shown + '.') if shown else ''}",
-            "If a suggestion is wrong, the stored row holds a wrong value instead of the original one.",
-            "Open the run's Repairs tab, check the suggested fixes and undo any that are wrong.",
-            evidence={"suggestions": samples, "model_version": ml_repair.get("model_version")},
-        )
 
     # ---------- run-level problems ----------
 
@@ -532,8 +502,7 @@ class ReviewAgent:
         if estimated_share < MISSING_MEDIUM and not distorted:
             return None
         severity = "high" if estimated_share >= MISSING_HIGH or (distorted and estimated_share >= MISSING_MEDIUM) else "medium"
-        how = ("The ML repair model predicted them from the other columns of each row." if step.get("strategy") == "model"
-               else decision["reason"])
+        how = decision["reason"]
         problem = (f"{nulls:,} of {len(raw):,} values ({_pct(share)}) were missing.{derived_note} "
                    f"The agent filled {'the rest' if derived else 'them'} with {fill}: {how}")
         if effects:

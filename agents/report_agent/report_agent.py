@@ -110,12 +110,9 @@ class ReportAgent:
             logger.info(f"LLM executive summary unavailable, using the measured summary: {e}")
         if not executive_summary:
             status_text = "all rows loaded" if not rejected_count else f"{plural(rejected_count, 'row')} rejected ({', '.join(r['issue'].split(':')[0] for r in rca_list)})"
-            repair = state.get("ml_repair") or {}
-            repair_text = (f" The trained repair model fixed {plural(repair.get('cells_repaired', 0), 'value')} in "
-                           f"{plural(repair.get('rows_repaired', 0), 'row')} so they could be stored." if repair.get("cells_repaired") else "")
             executive_summary = (
                 f"Processed '{state.get('dataset_name')}' (batch {batch_id}): {plural(val_res.get('rows_loaded', 0), 'row')} loaded, "
-                f"{status_text}.{repair_text} Final data quality score: {state.get('quality_score')}%. "
+                f"{status_text}. Final data quality score: {state.get('quality_score')}%. "
                 + (business_insights[0] if business_insights else "")
             )
         insights_info = {
@@ -213,7 +210,6 @@ class ReportAgent:
             "format_selected": state.get("format_selected", "CSV"),
             "formatted_file_path": state.get("formatted_file_path", ""),
             "storage_reason": state.get("storage_reason", ""),
-            "ml_repair": state.get("ml_repair"),
             "execution_time": 0.0 # Will compute and add
         }
 
