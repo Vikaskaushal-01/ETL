@@ -30,7 +30,7 @@ router = APIRouter(tags=["Pipeline"])
 logger = logging.getLogger("etl_pipeline_api")
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-STAGE_IDS = ["intake", "transformation", "ml_repair", "storage", "report", "pbi"]
+STAGE_IDS = ["intake", "transformation", "storage", "report", "pbi"]
 # A run still marked Running after this long is considered abandoned (e.g. the server restarted mid-run)
 STALE_PIPELINE_SECONDS = int(os.getenv("STALE_PIPELINE_SECONDS", "1800"))
 
@@ -173,15 +173,6 @@ def update_pipeline_stage(pipeline_id: str, stage_id: str, status: str, **kwargs
 
         write_pipeline_state(pipeline_id, state)
 
-def set_stage_output(pipeline_id: str, stage_id: str, **values):
-    """Adds values to a stage's output without touching its status or times."""
-    with _state_lock:
-        state = read_pipeline_state(pipeline_id)
-        stage = state["stages"].setdefault(stage_id, _empty_stage())
-        stage["output"] = {**(stage.get("output") or {}), **values}
-        write_pipeline_state(pipeline_id, state)
-
-
 def set_stage_metadata(pipeline_id: str, stage_id: str, **values):
     """Adds values to a stage's metadata without touching its status or times."""
     with _state_lock:
@@ -305,23 +296,20 @@ def build_process_log(pipeline_id: str, batch_id: str, filename: str, uploaded_b
     stage_titles = {
         "intake": "1. DATA INTAKE & PROFILING",
         "transformation": "2. DATA CLEANSING & TRANSFORMATION",
-        "ml_repair": "3. ML DATA REPAIR (TRAINED MODEL)",
-        "storage": "4. STORAGE, STAGING & DATABASE LOAD",
-        "report": "5. ROOT CAUSE ANALYSIS & REPORT GENERATION",
-        "pbi": "6. POWER BI DATASET REFRESH",
+        "storage": "3. STORAGE, STAGING & DATABASE LOAD",
+        "report": "4. ROOT CAUSE ANALYSIS & REPORT GENERATION",
+        "pbi": "5. POWER BI DATASET REFRESH",
     }
     for stage_id in STAGE_IDS:
         stage = state.get("stages", {}).get(stage_id, {})
-        if stage_id == "ml_repair" and not stage.get("start_time"):
-            continue  # runs from before the ML repair step
         lines.append(f"--- {stage_titles[stage_id]} [{str(stage.get('status', 'waiting')).upper()}] ---")
         if stage.get("start_time"):
             lines.append(f"    {stage.get('start_time')} -> {stage.get('end_time') or '...'}")
         for log_line in stage.get("logs", []):
             lines.append(f"  * {log_line}")
         output = stage.get("output") or {}
-        for key in ("rows", "columns", "estimated_quality", "quality_before", "quality_after", "cells_repaired", "rows_repaired",
-                    "low_confidence", "model_version", "rows_loaded", "rows_rejected", "format_selected", "pdf_path", "docx_path"):
+        for key in ("rows", "columns", "estimated_quality", "quality_before", "quality_after",
+                    "rows_loaded", "rows_rejected", "format_selected", "pdf_path", "docx_path"):
             if output.get(key) not in (None, ""):
                 lines.append(f"    {key}: {output[key]}")
         lines.append("")
@@ -983,8 +971,6 @@ def list_runs(db: Session, email: Optional[str], limit: int = 200, batch_ids: Op
             "columns": intake.get("columns"),
             "rows_loaded": storage.get("rows_loaded"),
             "rows_rejected": storage.get("rows_rejected"),
-            "rows_repaired": storage.get("rows_repaired"),
-            "cells_repaired": _stage_output(state, "ml_repair").get("cells_repaired"),
             "quality_before": transform.get("quality_before"),
             "quality_after": transform.get("quality_after"),
             "format_selected": storage.get("format_selected"),
