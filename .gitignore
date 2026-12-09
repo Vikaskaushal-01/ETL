@@ -51,8 +51,6 @@ docker/snaplogic_data/
 # User specific accounts data
 Accounts/
 
-# Trained ML repair models (per user; rebuilt from the data)
-models/
 
 
 # Session signing key generated on first run

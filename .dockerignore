@@ -18,7 +18,6 @@ data
 cleaned data
 reports
 logs
-models
 .last_cleaned_backup.json
 
 # Not needed at runtime (cleanup_all.py stays: the chat API imports it)

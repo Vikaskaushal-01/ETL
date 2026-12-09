@@ -6,7 +6,7 @@ set -e
 
 if [ -n "$STORAGE_DIR" ]; then
     mkdir -p "$STORAGE_DIR"
-    for name in Accounts data "cleaned data" reports logs models; do
+    for name in Accounts data "cleaned data" reports logs; do
         target="$STORAGE_DIR/$name"
         mkdir -p "$target"
         if [ -d "/app/$name" ] && [ ! -L "/app/$name" ]; then
