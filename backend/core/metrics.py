@@ -1,7 +1,7 @@
 """
 Prometheus metrics in the text exposition format (no client library needed).
 
-HTTP metrics are counted in this process by the request middleware. Pipeline, data-quality, review, ML repair and
+HTTP metrics are counted in this process by the request middleware. Pipeline, data-quality, review and
 CDC metrics are read from the database when Prometheus scrapes, cached for METRICS_CACHE_SECONDS (default 15) so
 frequent scrapes stay cheap. Set METRICS_TOKEN to require "Authorization: Bearer <token>" on /metrics.
 """
@@ -87,7 +87,7 @@ def _gauge(out: list, name: str, help_text: str, kind: str = "gauge") -> None:
 
 def _db_lines() -> list:
     from sqlalchemy import func, text
-    from backend.database.models import CdcRow, PipelineLog, QualityReport, RepairLog, ReviewItem
+    from backend.database.models import CdcRow, PipelineLog, QualityReport, ReviewItem
     from backend.database.mysql import SessionLocal
     out = []
     db = SessionLocal()
@@ -117,55 +117,12 @@ def _db_lines() -> list:
         _gauge(out, "etl_review_items", "Human Review items, by status.")
         for status, n in db.query(ReviewItem.status, func.count()).group_by(ReviewItem.status):
             out.append(f"etl_review_items{_labels(status=status)} {n}")
-        _gauge(out, "etl_ml_repairs", "Values changed by the ML repair model, by method and whether they were undone.")
-        for method, undone, n in db.query(RepairLog.method, RepairLog.undone, func.count()).group_by(RepairLog.method, RepairLog.undone):
-            out.append(f"etl_ml_repairs{_labels(method=method or 'unknown', undone=str(bool(undone)).lower())} {n}")
         _gauge(out, "etl_cdc_tracked_rows", "Row fingerprints kept for incremental loads, by dataset.")
         for key, n in db.query(CdcRow.dataset_key, func.count()).group_by(CdcRow.dataset_key):
             out.append(f"etl_cdc_tracked_rows{_labels(dataset=key)} {n}")
     finally:
         db.close()
-
-    try:
-        out += _model_lines()
-    except Exception as e:
-        logger.debug(f"Model metrics unavailable: {e}")
     return out
-
-
-def _model_lines() -> list:
-    """Accuracy and drift flag of every active repair model (from the model registry on disk)."""
-    import json
-    from ml import registry
-    root = registry.models_root()
-    out = []
-    _gauge(out, "etl_ml_model_accuracy", "Held-out repair accuracy of the active model version (0-1).")
-    drift_lines = []
-    if os.path.isdir(root):
-        for owner_dir in os.listdir(root):
-            base = os.path.join(root, owner_dir)
-            if not os.path.isdir(base):
-                continue
-            for dataset in os.listdir(base):
-                d = os.path.join(base, dataset)
-                if not os.path.isdir(d):
-                    continue
-                try:
-                    with open(os.path.join(d, "active.json"), encoding="utf-8") as f:
-                        active = json.load(f).get("active_version")
-                    with open(os.path.join(d, f"v{active}.json"), encoding="utf-8") as f:
-                        version = json.load(f)
-                except (OSError, ValueError):
-                    version = None
-                if version and version.get("accuracy") is not None:
-                    out.append(f"etl_ml_model_accuracy{_labels(dataset=dataset, version=active)} {float(version['accuracy']):.4f}")
-                try:
-                    with open(os.path.join(d, "pool.json"), encoding="utf-8") as f:
-                        drift_lines.append(f"etl_ml_model_drift_flagged{_labels(dataset=dataset)} {int(bool(json.load(f).get('drift')))}")
-                except (OSError, ValueError):
-                    pass
-    _gauge(out, "etl_ml_model_drift_flagged", "1 when a model is flagged for retraining because its data drifted.")
-    return out + drift_lines
 
 
 def render() -> str:

@@ -29,7 +29,6 @@ METRICS = {
     "missing_pct": ("Missing values", "%", "up"),
     "duplicate_pct": ("Duplicate rows", "%", "up"),
     "rejected_pct": ("Rejected rows", "%", "up"),
-    "repaired_pct": ("Rows repaired by the ML model", "%", "up"),
     "quality_after": ("Quality after cleaning", "%", "down"),
     "execution_time": ("Runtime", "s", "up"),
 }
@@ -78,9 +77,6 @@ def run_metrics(state: dict) -> dict:
     loaded, rejected = _num(storage.get("rows_loaded")), _num(storage.get("rows_rejected"))
     handled = (loaded or 0) + (rejected or 0)
     metrics["rejected_pct"] = round(100 * (rejected or 0) / handled, 3) if handled else None
-    repaired = _num(storage.get("rows_repaired"))
-    if repaired is not None:  # runs with the ML repair step; older runs keep their metrics as they were
-        metrics["repaired_pct"] = round(100 * repaired / handled, 3) if handled else None
     metrics["quality_after"] = _num(transform.get("quality_after"))
     metrics["execution_time"] = _num(state.get("execution_time")) if state.get("status") != "Failed" else None
     return metrics

@@ -22,8 +22,6 @@ class StagingDataset(Base):
     row_number = Column(Integer)
     data_json = Column(Text)
     validation_status = Column(String(50))
-    is_repaired = Column(Boolean, nullable=True)  # a value of the row was repaired by the ML repair model
-    repair_confidence = Column(Float, nullable=True)  # lowest confidence of the row's repairs (0..1)
     created_at = Column(DateTime, server_default=func.now())
 
 class ProductionDataset(Base):
@@ -33,10 +31,6 @@ class ProductionDataset(Base):
     business_columns = Column(Text)
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-    batch_id = Column(String(100), nullable=True, index=True)
-    source_row = Column(Integer, nullable=True)  # row of the batch it came from (row_number is reserved in MySQL 8)
-    is_repaired = Column(Boolean, nullable=True)  # a value of the row was repaired by the ML repair model
-    repair_confidence = Column(Float, nullable=True)  # lowest confidence of the row's repairs (0..1)
 
 # Tabular Business Models: Customers
 class Customer(Base):
@@ -50,8 +44,6 @@ class Customer(Base):
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
     uploaded_by = Column(String(100))
-    is_repaired = Column(Boolean, nullable=True)  # a value of the row was repaired by the ML repair model
-    repair_confidence = Column(Float, nullable=True)  # lowest confidence of the row's repairs (0..1)
 
 class StagingCustomer(Base):
     __tablename__ = 'staging_customers'
@@ -66,8 +58,6 @@ class StagingCustomer(Base):
     batch_id = Column(String(100), index=True)
     row_number = Column(Integer)
     validation_status = Column(String(50))
-    is_repaired = Column(Boolean, nullable=True)  # a value of the row was repaired by the ML repair model
-    repair_confidence = Column(Float, nullable=True)  # lowest confidence of the row's repairs (0..1)
 
 # Tabular Business Models: Orders
 class Order(Base):
@@ -81,8 +71,6 @@ class Order(Base):
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
     uploaded_by = Column(String(100))
-    is_repaired = Column(Boolean, nullable=True)  # a value of the row was repaired by the ML repair model
-    repair_confidence = Column(Float, nullable=True)  # lowest confidence of the row's repairs (0..1)
 
 class StagingOrder(Base):
     __tablename__ = 'staging_orders'
@@ -96,8 +84,6 @@ class StagingOrder(Base):
     batch_id = Column(String(100), index=True)
     row_number = Column(Integer)
     validation_status = Column(String(50))
-    is_repaired = Column(Boolean, nullable=True)  # a value of the row was repaired by the ML repair model
-    repair_confidence = Column(Float, nullable=True)  # lowest confidence of the row's repairs (0..1)
 
 # Tabular Business Models: Sales
 class Sale(Base):
@@ -113,8 +99,6 @@ class Sale(Base):
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
     uploaded_by = Column(String(100))
-    is_repaired = Column(Boolean, nullable=True)  # a value of the row was repaired by the ML repair model
-    repair_confidence = Column(Float, nullable=True)  # lowest confidence of the row's repairs (0..1)
 
 class StagingSale(Base):
     __tablename__ = 'staging_sales'
@@ -130,8 +114,6 @@ class StagingSale(Base):
     batch_id = Column(String(100), index=True)
     row_number = Column(Integer)
     validation_status = Column(String(50))
-    is_repaired = Column(Boolean, nullable=True)  # a value of the row was repaired by the ML repair model
-    repair_confidence = Column(Float, nullable=True)  # lowest confidence of the row's repairs (0..1)
 
 # Per-batch staging tables: every row of a batch with its validation outcome
 STAGING_TABLES = [StagingCustomer.__tablename__, StagingOrder.__tablename__, StagingSale.__tablename__, StagingDataset.__tablename__]
@@ -290,34 +272,6 @@ class ReviewItem(Base):
     resolved_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-
-class RepairLog(Base):
-    """
-    One value changed by the ML repair model: the original value is kept so every change can be undone.
-    method: anomaly, format, fuzzy, imputer, predictor or key; stage: ml_repair (whole file) or storage (row retry).
-    """
-    __tablename__ = 'repair_log'
-
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    batch_id = Column(String(100), nullable=False, index=True)
-    user_email = Column(String(255), index=True)
-    dataset_type = Column(String(150))
-    model_version = Column(Integer)
-    stage = Column(String(30), default='ml_repair')
-    row_number = Column(Integer, index=True)
-    row_key = Column(String(255), nullable=True)
-    column_name = Column(String(255))
-    original_value = Column(Text, nullable=True)
-    repaired_value = Column(Text, nullable=True)
-    method = Column(String(30))
-    action = Column(Text)
-    confidence = Column(Float)
-    needs_review = Column(Boolean, default=False)
-    undone = Column(Boolean, default=False)
-    undone_at = Column(DateTime, nullable=True)
-    undone_by = Column(String(255), nullable=True)
-    created_at = Column(DateTime, server_default=func.now())
 
 
 class CdcRow(Base):

@@ -50,31 +50,6 @@ def clean_markdown_string(val, max_len=80):
     return s.strip()
 
 
-def ml_repair_lines(data: dict) -> list:
-    """Plain-text lines describing the ML repair step of a run (shared by every report format)."""
-    rep = data.get("ml_repair") or {}
-    if not rep or rep.get("cells_repaired") is None:
-        return []
-    lines = [
-        f"Repair model: {rep.get('model_key')} v{rep.get('model_version')}"
-        + (f" (held-out repair accuracy {rep['model_accuracy'] * 100:.1f}%)" if isinstance(rep.get("model_accuracy"), (int, float)) else "")
-        + (" - trained on this file's clean rows" if rep.get("trained_now") else ""),
-        f"Values repaired: {rep.get('cells_repaired', 0)} in {rep.get('rows_repaired', 0)} rows (stored instead of rejected)",
-    ]
-    if rep.get("by_method"):
-        lines.append("By method: " + ", ".join(f"{m} {n}" for m, n in rep["by_method"].items()))
-    if rep.get("by_column"):
-        lines.append("By column: " + ", ".join(f"{c} {v['count']}" for c, v in list(rep["by_column"].items())[:12]))
-    lines.append(f"Low-confidence repairs sent to Human Review: {rep.get('low_confidence', 0)} (threshold {rep.get('min_confidence', 0.7):.0%})")
-    if rep.get("merged_duplicates"):
-        lines.append(f"True duplicate rows merged: {rep['merged_duplicates']}")
-    if rep.get("auto_created_parents"):
-        lines.append("Placeholder parents auto_created for unknown foreign keys: " + ", ".join(rep["auto_created_parents"][:10]))
-    for sug in (rep.get("suggestions") or [])[:5]:
-        lines.append(f"Check row {sug['row']} {sug['column']}: {sug.get('original')} -> {sug.get('repaired')} ({sug['confidence']:.0%})")
-    return lines
-
-
 def generate_json_report(file_path: str, data: dict):
     ensure_dir(file_path)
     with open(file_path, 'w', encoding='utf-8') as f:
@@ -165,10 +140,6 @@ Total operations recorded: {len(data.get('transformation_history', []))}
 """
         for rej in val_res.get('rejected_records', [])[:5]:
             md_content += f"| {rej.get('row_number')} | {rej.get('reason')} | `{json.dumps(rej.get('record'))}` |\n"
-
-    repair_lines = ml_repair_lines(data)
-    if repair_lines:
-        md_content += "\n### ML Data Repair (trained model)\n" + "".join(f"- {line}\n" for line in repair_lines)
 
     if data.get('root_cause_report'):
         md_content += f"""
@@ -270,12 +241,7 @@ def generate_docx_report(file_path: str, data: dict):
     p_val = doc.add_paragraph()
     p_val.add_run(f"Rows Loaded: {val_res.get('rows_loaded', 0)} | Rows Rejected: {val_res.get('rows_rejected', 0)}\n")
     p_val.add_run(f"Staging Status: {val_res.get('staging_status', 'N/A')} | Production Load: {val_res.get('production_status', 'N/A')}")
-    
-    repair_lines = ml_repair_lines(data)
-    if repair_lines:
-        doc.add_paragraph("ML data repair (trained model):")
-        for line in repair_lines:
-            doc.add_paragraph(clean_docx_string(line, 200), style='List Bullet')
+
 
     # SQL logs
     doc.add_paragraph("Executed SQL statements:")
@@ -457,11 +423,6 @@ def generate_pdf_report(file_path: str, data: dict):
         sql_text += f"- <font face='Courier'>{cleaned_sql}</font><br/>"
     story.append(Paragraph(sql_text, body_style))
     story.append(Spacer(1, 10))
-    repair_lines = ml_repair_lines(data)
-    if repair_lines:
-        story.append(Paragraph("<b>ML Data Repair (trained model)</b><br/>" + "<br/>".join(
-            f"- {clean_pdf_string(line, max_len=160)}" for line in repair_lines), body_style))
-        story.append(Spacer(1, 10))
     
     # Root Cause Analysis
     if data.get('root_cause_report'):
