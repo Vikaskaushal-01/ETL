@@ -16,13 +16,13 @@ from backend.database.mysql import engine, Base
 from typing import Optional
 from backend.core.security import API_KEY_PREFIX, hash_api_key, verify_token
 from backend import __version__
-from backend.api import health, upload, pipeline, reports, dashboard, chat, auth, powerbi, rag, runs, schedules, review, contracts, observability, ml, cdc, audit
+from backend.api import health, upload, pipeline, reports, dashboard, chat, auth, powerbi, rag, runs, schedules, review, contracts, observability, cdc, audit
 from backend.core import scheduler, metrics as prom_metrics, audit as audit_trail
 from backend.core.request_guard import RequestGuardMiddleware
 
 # Set up storage directories and logging format
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-for d in ["logs", "cleaned data", "reports", "models", os.path.join("data", "raw"), os.path.join("data", "processed"), os.path.join("data", "rejected"), os.path.join("data", "archive"), os.path.join("data", "rag_documents")]:
+for d in ["logs", "cleaned data", "reports", os.path.join("data", "raw"), os.path.join("data", "processed"), os.path.join("data", "rejected"), os.path.join("data", "archive"), os.path.join("data", "rag_documents")]:
     os.makedirs(os.path.join(PROJECT_ROOT, d), exist_ok=True)
 
 logs_dir = os.path.join(PROJECT_ROOT, "logs")
@@ -226,7 +226,6 @@ app.include_router(review.router, prefix="/api/v1")
 app.include_router(schedules.router, prefix="/api/v1")
 app.include_router(contracts.router, prefix="/api/v1")
 app.include_router(observability.router, prefix="/api/v1")
-app.include_router(ml.router, prefix="/api/v1")
 app.include_router(cdc.router, prefix="/api/v1")
 app.include_router(audit.router, prefix="/api/v1")
 
