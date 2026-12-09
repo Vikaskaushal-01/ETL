@@ -176,10 +176,10 @@ def _fill_value(df: pd.DataFrame, col: str, strategy: str, missing: pd.Series, v
     """The value each row would get; None where there is no fair one (those cells stay empty)."""
     observed = df.loc[~missing, col]
     if strategy == "derived":
-        if not formula or len(formula.get("columns") or []) != 2 or formula.get("kind") not in ("product", "sum"):
+        if not formula or len(formula.get("columns") or []) != 2 or formula.get("kind") not in null_policy.FORMULA_KINDS:
             raise EditError("The formula to compute the values from is missing.")
         a, b = (_numbers(df[resolve_column(df, c)]) for c in formula["columns"])
-        computed = a * b if formula["kind"] == "product" else a + b
+        computed = null_policy.compute_formula(a, b, formula["kind"])
         return computed.map(lambda v: None if pd.isna(v) else _cell_text(round(float(v), 4)))
     if strategy == "interpolate":
         # Straight line between the readings before and after each gap, in date order and per entity; gaps at
@@ -276,7 +276,7 @@ def apply_ops(df: pd.DataFrame, ops: list) -> tuple:
             how = {"value": f"'{op.get('value')}'", "mean": "the average", "median": "the median", "mode": "the most common value",
                    "group_median": f"the median of each '{op.get('group_by')}' group",
                    "group_mode": f"the most common value of each '{op.get('group_by')}' group",
-                   "derived": f"{' * ' if formula.get('kind') == 'product' else ' + '}".join(formula.get("columns") or []),
+                   "derived": null_policy.formula_text(formula) if len(formula.get("columns") or []) == 2 else "a formula",
                    "interpolate": f"estimates from the neighbouring readings (by '{op.get('order_by')}')"}[strategy]
             left = int(missing.sum()) - int(target.sum())
             summaries.append(f"Filled {plural(int(target.sum()), 'empty cell')} of '{col}' with {how}"

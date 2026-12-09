@@ -125,8 +125,33 @@ def tokens(col) -> list:
     return [t for t in re.split(r"[^a-z0-9]+", str(col).lower()) if t]
 
 
+# Text columns longer than this are parsed once per distinct value (they repeat values heavily)
+DISTINCT_MIN_ROWS = 2000
+
+
+def _per_distinct(series: pd.Series, fn) -> Optional[pd.Series]:
+    """
+    fn(series) computed on each distinct value once and mapped back, for long text columns with repeats;
+    None when that does not apply. Only all-text columns qualify: there equal values are the same string,
+    so an element-wise fn gives exactly the result it would on every row.
+    """
+    if len(series) < DISTINCT_MIN_ROWS or pd.api.types.infer_dtype(series, skipna=True) != "string":
+        return None
+    codes, _ = pd.factorize(series, use_na_sentinel=False)
+    n_distinct = int(codes.max()) + 1
+    if n_distinct > 0.5 * len(series):
+        return None
+    # codes are numbered in order of first appearance, so these are the first rows of each distinct value
+    _, first_rows = np.unique(codes, return_index=True)
+    out = fn(series.iloc[first_rows]).to_numpy()
+    return pd.Series(out[codes], index=series.index, name=series.name)
+
+
 def missing_mask(series: pd.Series) -> pd.Series:
     """True where a cell is empty or a null placeholder ("", "N/A", "null", ...)."""
+    fast = _per_distinct(series, missing_mask)
+    if fast is not None:
+        return fast.astype(bool)
     mask = series.isna()
     if pd.api.types.is_object_dtype(series) or pd.api.types.is_string_dtype(series):
         mask = mask | series.astype(str).str.strip().str.lower().isin(NULL_TOKENS)
@@ -139,6 +164,9 @@ def to_numbers(series: pd.Series) -> pd.Series:
         return pd.Series(np.nan, index=series.index)
     if pd.api.types.is_numeric_dtype(series):
         return pd.to_numeric(series, errors="coerce").astype(float)
+    fast = _per_distinct(series, to_numbers)
+    if fast is not None:
+        return fast.astype(float)
     text = series.astype(str).str.strip()
     negative = text.str.startswith("(") & text.str.endswith(")")
     cleaned = text.str.replace(r"[\s,$€£₹¥()]", "", regex=True)
@@ -175,7 +203,12 @@ def _number(value: float, integer: bool):
 
 
 def _bool_tokens(values: pd.Series) -> Optional[set]:
-    lowered = set(values.astype(str).str.strip().str.lower().unique())
+    if len(values) >= DISTINCT_MIN_ROWS and pd.api.types.infer_dtype(values, skipna=True) == "string":
+        values = pd.Series(values.unique(), dtype=values.dtype)  # the set of tokens only depends on the distinct values
+    lowered = values.astype(str).str.strip().str.lower().unique()
+    if len(lowered) > 2:  # a yes/no column has at most two answers; this also avoids reading thousands of values
+        return None
+    lowered = set(lowered)
     return lowered if lowered and lowered <= (TRUE_TOKENS | FALSE_TOKENS) and len(lowered) <= 2 else None
 
 
@@ -280,46 +313,73 @@ def best_text_group(df: pd.DataFrame, col: str, observed_mask: pd.Series, roles:
 
 
 def find_formula(df: pd.DataFrame, col: str, numbers: dict) -> Optional[dict]:
-    """A product or sum of two other columns that reproduces this one on its complete rows."""
+    """A product, sum, quotient or difference of two other columns that reproduces this one on its complete rows."""
     target = numbers[col]
     known = target.dropna()
     if len(known) < DERIVED_MIN_ROWS or not known.std():
         return None
-    # Matching is tested on a sample of complete rows, so wide files stay fast
+    # Matching is tested on a sample of complete rows, so wide files stay fast; plain arrays keep the many pairs cheap
     sample = known.index[:DERIVED_SAMPLE_ROWS]
     blanks = target.index[target.isna()]
     others = [c for c in numbers if c != col][:DERIVED_MAX_INPUTS]
+    t = target.loc[sample].to_numpy(dtype=float)
+    tolerance = np.maximum(0.005 * np.abs(t), 0.01)
+    xs = {c: numbers[c].loc[sample].to_numpy(dtype=float) for c in others}
+    # The formula must be able to fill something: rows where the column is empty but the inputs are not
+    at_blanks = {c: numbers[c].loc[blanks].notna().to_numpy() for c in others}
     candidates = []
-    for i, a in enumerate(others):
-        for b in others[i + 1:]:
-            for kind in ("product", "sum"):
-                xa, xb = numbers[a].loc[sample], numbers[b].loc[sample]
-                values = xa * xb if kind == "product" else xa + xb
-                both = values.notna()
-                if both.sum() < DERIVED_MIN_ROWS:
-                    continue
-                t = target.loc[sample][both]
-                tolerance = np.maximum(0.005 * t.abs(), 0.01)
-                match = float(((t - values[both]).abs() <= tolerance).mean())
-                if match < DERIVED_MATCH:
-                    continue
-                # The formula must be able to fill something: rows where the column is empty but the inputs are not
-                if (numbers[a].loc[blanks].notna() & numbers[b].loc[blanks].notna()).any():
-                    candidates.append((match, kind, a, b))
+    # a * b and a + b, and their inverses for a factor of another column (quantity = total_price / unit_price)
+    pairs = [(a, b, kind) for i, a in enumerate(others) for b in others[i + 1:] for kind in ("product", "sum")]
+    pairs += [(a, b, kind) for a in others for b in others if a != b for kind in ("quotient", "difference")]
+    with np.errstate(all="ignore"):
+        for a, b, kind in pairs:
+            if not (at_blanks[a] & at_blanks[b]).any():
+                continue
+            values = _compute_arrays(xs[a], xs[b], kind)
+            both = np.isfinite(values)
+            if both.sum() < DERIVED_MIN_ROWS:
+                continue
+            match = float((np.abs(t[both] - values[both]) <= tolerance[both]).mean())
+            if match >= DERIVED_MATCH:
+                candidates.append((match, -FORMULA_KINDS.index(kind), a, b, kind))
     if not candidates:
         return None
-    match, kind, a, b = max(candidates)
+    # best match first; on a tie the simpler formula (a product before a quotient)
+    match, _, a, b, kind = max(candidates)
     return {"kind": kind, "columns": [a, b], "match": round(match, 4)}
+
+
+FORMULA_KINDS = ("product", "sum", "quotient", "difference")
+_FORMULA_SIGNS = {"product": "*", "sum": "+", "quotient": "/", "difference": "-"}
+
+
+def _compute_arrays(a: np.ndarray, b: np.ndarray, kind: str) -> np.ndarray:
+    if kind == "quotient":
+        return np.where(b != 0, a / np.where(b != 0, b, 1), np.nan)
+    return a * b if kind == "product" else a + b if kind == "sum" else a - b
+
+
+def compute_formula(a: pd.Series, b: pd.Series, kind: str) -> pd.Series:
+    """a * b, a + b, a / b or a - b; a division by zero gives no value."""
+    if kind == "product":
+        return a * b
+    if kind == "sum":
+        return a + b
+    if kind == "quotient":
+        return (a / b.where(b != 0)).replace([np.inf, -np.inf], np.nan)
+    if kind == "difference":
+        return a - b
+    raise ValueError(f"Unknown formula kind '{kind}'")
 
 
 def formula_text(formula: dict) -> str:
     a, b = formula["columns"]
-    return f"{a} {'*' if formula['kind'] == 'product' else '+'} {b}"
+    return f"{a} {_FORMULA_SIGNS.get(formula['kind'], '?')} {b}"
 
 
 def evaluate_formula(df: pd.DataFrame, formula: dict) -> pd.Series:
     a, b = (to_numbers(df[c]) if c in df.columns else pd.Series(np.nan, index=df.index) for c in formula["columns"])
-    return a * b if formula["kind"] == "product" else a + b
+    return compute_formula(a, b, formula["kind"])
 
 
 # ---------- deciding ----------
@@ -515,31 +575,7 @@ def describe_fill(decision: dict) -> str:
         parts.append(f"median of each '{decision['group_by']}' group")
     elif strategy == "group_mode":
         parts.append(f"most common value of each '{decision['group_by']}' group")
-    elif strategy == "model":
-        parts.append("the ML repair model's prediction")
     return ", then ".join(parts) if parts else "kept empty"
-
-
-def is_exact(decision: dict) -> bool:
-    """A fill whose value follows from what the blank means (no discount = 0, unticked box), not an estimate."""
-    return decision["strategy"] == "value" and decision["role"] in ("zero_default", "count", "flag") \
-        and (decision["role"] == "flag" or decision.get("value") == 0)
-
-
-def for_model(decision: dict) -> dict:
-    """
-    The part of a decision the policy still applies when a trained model predicts the estimates: exact fills
-    and formulas are applied; estimates (medians, group values, "Unknown") are left for the model, marked
-    `strategy: "model"`. Blanks the policy keeps empty stay "keep", and the model is told to leave them.
-    """
-    if decision["strategy"] == "keep" or is_exact(decision):
-        return decision
-    return {**decision, "strategy": "model"}
-
-
-def keep_columns(plan: dict) -> list:
-    """Columns whose blanks must stay empty, whoever fills the rest."""
-    return [c for c, d in plan.items() if d["strategy"] == "keep"]
 
 
 def public(decision: dict) -> dict:
