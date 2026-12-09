@@ -365,7 +365,9 @@ if LLM_PROVIDER == "gemini" and GEMINI_API_KEY and not GEMINI_API_KEY.startswith
     )
     for m_name in list(dict.fromkeys(gemini_models_to_try))[:8]:
         try:
-            gemini_models.append((m_name, ChatGoogleGenerativeAI(model=m_name, temperature=0.2, max_retries=1)))
+            # No client-side retries: _query_engines moves to the next model and retries overloaded ones
+            # itself, so a library backoff on a refused request would only add seconds to every stage
+            gemini_models.append((m_name, ChatGoogleGenerativeAI(model=m_name, temperature=0.2, max_retries=0)))
         except Exception as init_err:
             logger.debug(f"Could not init model {m_name}: {init_err}")
     if gemini_models:
@@ -375,6 +377,22 @@ _model_cooldown_until = {}
 
 _gemini_circuit_open_until = 0.0
 _ollama_circuit_open_until = 0.0
+# A model that is out of quota is skipped for Google's suggested retry delay, within these bounds
+QUOTA_COOLDOWN_MIN, QUOTA_COOLDOWN_MAX = 60, 3600
+_RETRY_DELAY_RE = re.compile(r"(?:retry in|retryDelay'?\"?:\s*'?\"?)\s*(\d+(?:\.\d+)?)s", re.I)
+
+
+def _is_quota_error(err: str) -> bool:
+    """A 429 saying the key's quota is used up (not a momentary overload)."""
+    return "RESOURCE_EXHAUSTED" in err or "exceeded your current quota" in err.lower()
+
+
+def _quota_retry_seconds(err: str) -> float:
+    match = _RETRY_DELAY_RE.search(err)
+    delay = float(match.group(1)) if match else 300.0
+    return min(QUOTA_COOLDOWN_MAX, max(QUOTA_COOLDOWN_MIN, delay))
+
+
 # Which engine answered the most recent query_llm call on this thread ("gemini", "ollama" or "offline")
 _response_source = threading.local()
 
@@ -528,6 +546,7 @@ def _query_engines(prompt: str, system_instruction: str = None, json_mode: bool 
         messages.append(("user", prompt))
         overloaded = []
         key_rejected = False
+        quota_hits = 0  # models in a row that said the key's quota is used up
         for attempt in range(2):
             # Second pass: Google's "high demand" 503s are usually momentary, so retry those models once
             candidates = gemini_models if attempt == 0 else overloaded
@@ -555,6 +574,21 @@ def _query_engines(prompt: str, system_instruction: str = None, json_mode: bool 
                         logger.warning(f"Gemini API key rejected: {e}. Skipping Gemini for 300s.")
                         key_rejected = True
                         break
+                    if _is_quota_error(err_str):
+                        # Quota used up: waiting 2s will not help, so the model is skipped until Google's
+                        # suggested retry time; two models in a row out of quota means the key is, so every
+                        # Gemini call is skipped until then instead of each run walking the whole model list
+                        delay = _quota_retry_seconds(err_str)
+                        _model_cooldown_until[model_name] = time.time() + delay
+                        quota_hits += 1
+                        if quota_hits >= 2:
+                            _gemini_circuit_open_until = time.time() + delay
+                            logger.warning(f"Gemini quota exceeded on {quota_hits} models; skipping Gemini for {delay:.0f}s.")
+                            key_rejected = True
+                            break
+                        logger.warning(f"Gemini model {model_name} is out of quota; skipped for {delay:.0f}s.")
+                        continue
+                    quota_hits = 0
                     if "404" in err_str or "not found" in err_str.lower() or "no longer available" in err_str:
                         # Retired / unknown model: skip it for a day
                         _model_cooldown_until[model_name] = time.time() + 86400
