@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MySQL connections are pooled and recycled (`DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_RECYCLE`).
 
 ### 🐛 Fixed
+- Data Ingestion no longer shows the live log console with a close button that does nothing: opening the page scrolled the whole app and exposed the closed console.
 - Parquet uploads failed: `pyarrow` was not a dependency, and cleaned Parquet files were written as CSV.
 - Filling missing quantities no longer warns (and will not fail on pandas 4) when the column holds text.
 - **Data contracts** (like Databricks Lakeflow expectations, Great Expectations / Soda checks and dbt contracts): rules a dataset must meet (never empty, unique, within range, one of a set of values, matches a pattern, has a type, column present, at most N% empty, row count), each set to **warn**, **drop the rows** or **fail the run**. They are checked on the cleaned data before anything is loaded; dropped rows are recorded as a change and a broken fail rule stops the run with the rules it broke. Contracts can be **suggested from a good run** and **tested on any run** before saving (`/contracts`, `/contracts/suggest`, `/contracts/{id}/test`).
