@@ -33,6 +33,7 @@ mysql -h localhost -u etl_user -p agentic_ai_etl -e "SELECT COUNT(*) FROM raw_up
 2. Click the **Power BI Integration** drawer button in the top navigation bar.
 3. Click **Trigger Dataset Refresh**.
 4. Confirm success notification and check the console logs drawer for timestamp confirmation.
+   The drawer opens when a run starts; use the terminal button on the Pipeline page to show or hide it, or the X to close it.
 
 ### SOP-02: Offline Verification
 When deploying to air-gapped or offline development environments:
