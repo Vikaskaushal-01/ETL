@@ -25,7 +25,7 @@ Open **http://localhost:8000** and sign in as `admin@controlai.net` with the pas
 **Without Docker:** install Python 3.11, then:
 ```bash
 python -m venv .venv
-.venv\Scriptsctivate          # Linux/macOS: source .venv/bin/activate
+.venv\Scripts\activate          # Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
 uvicorn backend.main:app --port 8000
 ```
