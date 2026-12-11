@@ -962,6 +962,7 @@ table tr:hover td {
     width: 100vw;
     height: 100vh;
     overflow: hidden;
+    overflow: clip;
     position: relative;
     background: var(--bg-main);
 }
