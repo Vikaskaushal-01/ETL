@@ -962,6 +962,7 @@ table tr:hover td {
     width: 100vw;
     height: 100vh;
     overflow: hidden;
+    /* clip: unlike hidden, scripts cannot scroll it, so the closed console below the edge stays out of view */
     overflow: clip;
     position: relative;
     background: var(--bg-main);
