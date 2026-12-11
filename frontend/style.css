@@ -2436,6 +2436,12 @@ table tr:hover td {
     color: #fff;
 }
 
+.console-close-btn:focus-visible {
+    color: #fff;
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+}
+
 .console-body {
     padding: 14px 18px;
     font-family: var(--font-mono);
