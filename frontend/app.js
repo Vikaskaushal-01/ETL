@@ -230,8 +230,7 @@ function initAppShell() {
             document.querySelectorAll('.app-nav-item').forEach(item => item.classList.toggle('active', item === navIngestion));
             const batchTab = document.getElementById('tab-mode-batch');
             if (batchTab) batchTab.click();
-            const intake = document.querySelector('.monitor-sidebar') || document.getElementById('tab-mode-batch');
-            if (intake) intake.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            document.querySelector('.monitor-sidebar')?.scrollTo({ top: 0, behavior: 'smooth' });
         });
     }
 
