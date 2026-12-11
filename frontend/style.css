@@ -2388,6 +2388,7 @@ table tr:hover td {
 
 .console-drawer.active {
     transform: translateY(0);
+    visibility: visible;
 }
 
 .console-box {
