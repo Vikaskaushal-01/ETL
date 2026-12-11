@@ -108,3 +108,6 @@ workflow.add_edge("custom_enrichment", "storage")
 - **Clean Architecture**: Domain logic must not depend on UI or web frameworks.
 - **Graceful Fallbacks**: Every external service call (Gemini LLM, MySQL) must have a reliable local fallback.
 - **Commit Messages**: Follow Conventional Commits format (`feat(...)`, `test(...)`, `docs(...)`, `fix(...)`, `refactor(...)`).
+
+## Frontend scrolling
+Scroll a panel with its own `scrollTo`, not `scrollIntoView`, which can also scroll the panel's ancestors. The closed log console sits just below the app container, which uses `overflow: clip` so that it cannot be scrolled into view.
