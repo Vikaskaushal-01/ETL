@@ -230,6 +230,7 @@ function initAppShell() {
             document.querySelectorAll('.app-nav-item').forEach(item => item.classList.toggle('active', item === navIngestion));
             const batchTab = document.getElementById('tab-mode-batch');
             if (batchTab) batchTab.click();
+            // Scroll the panel itself: scrollIntoView would also scroll the app and expose the closed console
             document.querySelector('.monitor-sidebar')?.scrollTo({ top: 0, behavior: 'smooth' });
         });
     }
